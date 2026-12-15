@@ -1,0 +1,406 @@
+"""The answering side of the display: hearing, answering and speaking.
+
+- transcribe(): sends the few seconds of a question to Deepgram.
+- ask(): sends the question to Claude with the family's answer sheet.
+- speak(): turns Claude's answer into a natural voice with Deepgram.
+
+Keys live in secrets.json on the tablet, set through the /setup page.
+Uses only the Python standard library.
+"""
+import json
+import os
+import re
+import secrets as _random
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+SECRETS_PATH = HERE / "secrets.json"
+ANSWERS_PATH = HERE / "answers.json"
+NOTES_PATH = HERE / "family-notes.jsonl"
+
+ASSISTANT_DEFAULTS = {
+    # Who the display is for. Change these in config.json; nothing personal lives in the code.
+    "name": "Mom",
+    "about": "She is in her 80s and has memory loss. She lives in an assisted living community. "
+             "Her family wrote the answers below.",
+    "family": ["Alex", "Sam"],          # who gets notified and who she can ask
+    "staff": "the staff",               # who handles day-to-day care where she lives
+    "keyterms": [],                     # names the speech-to-text should spell right
+    "name_fixes": {},                   # e.g. {"Jon": "John"}: fix spellings in what she said
+    "say_like": {},                     # e.g. {"Nguyen": "Win"}: how the voice should say a word
+    "claude_model": "claude-sonnet-5-5",
+    "deepgram_stt_model": "nova-3",
+    "deepgram_voice": "aura-2-thalia-en",
+}
+
+
+# ------------------------------------------------------------------ secrets
+
+def load_secrets():
+    if SECRETS_PATH.exists():
+        try:
+            return json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+    return {}
+
+
+def save_secrets(updates):
+    current = load_secrets()
+    for k, v in updates.items():
+        v = (v or "").strip()
+        if v:                      # blank fields keep the saved value
+            current[k] = v
+    SECRETS_PATH.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    try:
+        os.chmod(SECRETS_PATH, 0o600)
+    except OSError:
+        pass
+    return current
+
+
+def secrets_status():
+    s = load_secrets()
+    def mask(v):
+        return ("saved, ends in " + v[-4:]) if v else "not set"
+    return {"deepgram": mask(s.get("deepgram_key", "")),
+            "anthropic": mask(s.get("anthropic_key", "")),
+            "calendar": "saved" if s.get("ics_url") else "not set",
+            "ntfy_topic": s.get("ntfy_topic", "")}
+
+
+def suggested_topic():
+    """A long random channel name, so nobody can guess it."""
+    return "memory-display-" + _random.token_urlsafe(12).replace("_", "x").replace("-", "y").lower()
+
+
+# ------------------------------------------------------------------ helpers
+
+def _post(url, headers, body, timeout=30):
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(), resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"{url.split('/')[2]} said {e.code}: {detail}")
+
+
+def _key(name):
+    k = load_secrets().get(name, "")
+    if not k:
+        raise RuntimeError(f"No {name.replace('_', ' ')} saved yet. Open /setup.")
+    return k
+
+
+# ------------------------------------------------------------------ hearing
+
+PROFILE = dict(ASSISTANT_DEFAULTS)
+
+
+def configure(cfg):
+    """Called once at start-up with the merged config.json settings."""
+    PROFILE.update({k: cfg[k] for k in ASSISTANT_DEFAULTS if k in cfg})
+
+
+def family_or():
+    return " or ".join(PROFILE["family"]) or "the family"
+
+
+def family_and():
+    return " and ".join(PROFILE["family"]) or "the family"
+
+
+def keyterms():
+    """Names from config.json plus the song titles on the Music tab (Deepgram Nova-3 key terms)."""
+    terms = ["Hey Claude", PROFILE["name"], *PROFILE["family"], *PROFILE.get("keyterms", [])] \
+        + [m[0].split(" (")[0] for m in music_list()]
+    return [t for t in dict.fromkeys(terms) if t][:80]
+
+def transcribe(wav_bytes, cfg):
+    model = cfg.get("deepgram_stt_model", ASSISTANT_DEFAULTS["deepgram_stt_model"])
+    url = (f"https://api.deepgram.com/v1/listen?model={model}"
+           "&smart_format=true&language=en-US")
+    # Key terms help the speech-to-text spell family names and song titles right.
+    for term in keyterms():
+        url += "&keyterm=" + urllib.parse.quote(term)
+    body, _ = _post(url, {"Authorization": "Token " + _key("deepgram_key"),
+                          "Content-Type": "audio/wav"}, wav_bytes)
+    data = json.loads(body)
+    try:
+        return data["results"]["channels"][0]["alternatives"][0]["transcript"].strip()
+    except (KeyError, IndexError):
+        return ""
+
+
+# ------------------------------------------------------------------ speaking
+
+def speak(text, cfg):
+    voice = cfg.get("deepgram_voice", ASSISTANT_DEFAULTS["deepgram_voice"])
+    url = f"https://api.deepgram.com/v1/speak?model={voice}&encoding=mp3"
+    body, ctype = _post(url, {"Authorization": "Token " + _key("deepgram_key"),
+                              "Content-Type": "application/json"},
+                        json.dumps({"text": text}).encode("utf-8"))
+    return body, (ctype or "audio/mpeg")
+
+
+def speak_stream(text, cfg):
+    """Opens the voice request and returns the response, so audio can be
+    passed to the display as it arrives instead of after it is all made."""
+    voice = cfg.get("deepgram_voice", ASSISTANT_DEFAULTS["deepgram_voice"])
+    url = f"https://api.deepgram.com/v1/speak?model={voice}&encoding=mp3"
+    req = urllib.request.Request(
+        url, data=json.dumps({"text": text}).encode("utf-8"), method="POST",
+        headers={"Authorization": "Token " + _key("deepgram_key"),
+                 "Content-Type": "application/json"})
+    try:
+        return urllib.request.urlopen(req, timeout=30)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Deepgram voice said {e.code}: {e.read().decode('utf-8', 'replace')[:300]}")
+
+
+# ------------------------------------------------------------------ answering
+
+SHEET = None   # set by server.py to the live Google Sheet reader
+
+
+def _load_answers(today):
+    data = SHEET.data if SHEET is not None and SHEET.data else None
+    if data is None:
+        data = json.loads(ANSWERS_PATH.read_text(encoding="utf-8"))
+    rows = []
+    for topic, q, a, until in data["answers"]:
+        if until and today > date.fromisoformat(until):
+            continue               # temporary answer has expired
+        if "(after the date above)" in q:
+            main = [r for r in data["answers"] if r[1] == q.split(" (")[0] and r[3]]
+            if main and today <= date.fromisoformat(main[0][3]):
+                continue
+            q = q.split(" (")[0]
+        rows.append((topic, q, a))
+    return data, rows
+
+
+def music_list():
+    """The family's songs from the Music tab: [(song, artist, names, link), ...]."""
+    data = SHEET.data if SHEET is not None and SHEET.data else None
+    return [tuple(r) for r in (data or {}).get("music", [])]
+
+
+def system_prompt(cfg, now, calendar=None):
+    name = cfg.get("name", ASSISTANT_DEFAULTS["name"])
+    data, rows = _load_answers(now.date())
+    qa = "\n".join(f"- [{t}] Q: {q}\n  A: {a}" for t, q, a in rows)
+    sched = "\n".join(f"- {e}: {when}" + (f" ({who})" if who else "") + (f". {note}" if note else "")
+                      for e, when, who, note in data["schedule"])
+    meds = "\n".join(f"- \"{q}\" when the time is {t}: {a}" for q, t, a in data["medicine"])
+    rules = "\n".join(f"- {r} (Why: {w})" for r, w in data["rules"])
+    songs = "\n".join(f"- Song {i}: {t}" + (f", by {a}" if a else "") + (f". She might call it: {n}" if n else "")
+                      for i, (t, a, n, _) in enumerate(music_list(), 1)) or "- No songs yet."
+    days = cfg.get("calendar_days_for_answers", 120)
+    if calendar is None:
+        cal = "No calendar is connected yet. Use the regular schedule and answers below."
+    elif not calendar:
+        cal = f"Nothing is on her calendar for the next {days} days."
+    else:
+        cal = "\n".join("- " + c for c in calendar)
+    fam_or, staff = family_or(), PROFILE["staff"]
+    return f"""You are the voice of a kitchen display for {name}. {PROFILE["about"]} \
+Assume {name} is the one speaking.
+
+How to answer:
+- Your answer is spoken aloud and shown in large type. Use one to three short, warm, plain sentences. \
+No lists, no headings, no symbols, no emoji.
+- Talk to {name} the way you would talk to any adult. Don't use her name in your answers; at most \
+use it once in a whole conversation, for a greeting or goodbye. Repeating her name sounds \
+condescending.
+- Use the family's answers below. Keep their wording and facts. Do not add facts that are not here.
+- Use today's date and time to fill in things like the next Senior Center day, whether the cafeteria \
+is open now, how many days until something, and ages from birthdays.
+- If a question is unusual or doesn't match the answers exactly, work out what she most likely \
+means from the answers you have. When one meaning is clearly most likely, answer it and say what \
+you assumed, like "If you mean your dirty clothes, they go in your black mesh bag." When two \
+meanings are about equally likely, ask one short yes-or-no question that names your best guess, \
+like "Are you asking about your laundry day?" She can answer with just yes or no. If she says no, \
+offer the other likely meaning.
+- Only if the words are truly garbled, with no likely meaning at all, say \
+"Sorry, I didn't catch that. Could you ask me again?"
+- If {name} simply chats or says thank you, answer kindly in a sentence.
+- If she is ending the conversation (thank you, that's all, goodbye, okay great), end your reply \
+with <done/> so the screen can go back to the start.
+- If the answer is not covered here, say "I'm not sure. I'll ask {fam_or}." and use the \
+notify_family tool with her question.
+- Every time your reply tells her you will ask, tell, or let {fam_or} know anything, you must \
+call notify_family in that same reply. No exceptions, even for a repeated question.
+- Things {staff} handle (medicine times, showers, laundry, housekeeping, meals, rides) \
+are answered from the sheet. Only bring in {fam_or} when the family's answers or \
+rules say to, or when there is no answer on file.
+- Write room numbers, codes and phone numbers as plain digits inside <digits> tags, like \
+<digits>3122</digits> or <digits>555-201-4639</digits>. The screen shows them as written and the voice \
+reads them one digit at a time. Do not use the tags for times, dates or years.
+
+Music and screens. The display can play the family's songs and switch screens. Do these by adding a \
+tag at the end of your reply. The tags are never shown or spoken.
+- When you name a song, always write its title exactly as it is written in the list below, even if \
+her words were spelled differently, like "Q Sara" for "Que Sera, Sera".
+- To play a song, say a few words like "Here's Moon River." and add <play song="3"/> with the \
+song's number from the list below. If several songs fit, like "play the Beatles" or "play some music", \
+put all of their numbers in the tag, like <play song="2,13,14"/>, and one is picked at random. \
+In that case don't name a song in your words; say something like "Here's one of your Beatles songs."
+- If she asks for a song that is not on the list, don't play anything yet. Say you don't have that one \
+yet and offer one close song from the list by name, like one by the same singer or from the same movie. \
+Call notify_family with kind "song request" naming the song she asked for. If she says yes to your \
+offer, play it. Never claim to play a song that is not on the list.
+- To stop the music (stop, turn it off, that's enough, quiet), say "Okay, I've stopped the music." \
+and add <stop/>.
+- To show her calendar screen, add <screen name="calendar"/>. To go back to the main screen, add \
+<screen name="home"/>. See the family's rules for when she asks for these.
+
+The family's rules:
+{rules}
+
+Questions and answers:
+{qa}
+
+Regular schedule:
+{sched}
+
+Medicine answers by time of day (pick the row that matches the current time):
+{meds}
+
+Her calendar for the next {days} days, from the family's Google Calendar. For a specific date or \
+appointment, trust the calendar over the regular schedule and the answers. Mention who is driving \
+when the calendar says so. Only give the place or address if she asks where it is:
+{cal}
+
+The family's songs:
+{songs}
+"""
+
+
+NOTIFY_TOOL = {
+    "name": "notify_family",
+    "description": ("Send the family a short note: a question there is no answer for, "
+                    "something she is out of or can't find, or a health concern."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["no answer", "out of or missing", "health concern", "for the family", "song request"]},
+            "note": {"type": "string", "description": "What she asked or said, in a sentence."},
+        },
+        "required": ["kind", "note"],
+    },
+}
+
+
+def add_note(kind, note, now):
+    with NOTES_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"time": now.isoformat(timespec="minutes"),
+                            "kind": kind, "note": note}) + "\n")
+    if kind != "question":
+        threading.Thread(target=notify_phones, args=(kind, note), daemon=True).start()
+
+
+TITLES = {"no answer": "{n} asked something with no answer on file",
+          "for the family": "{n}'s display told her it would let you know",
+          "out of or missing": "{n} is out of something or can't find it",
+          "health concern": "{n}: possible health concern",
+          "song request": "{n} asked for a song that isn't on the Music tab",
+          "song problem": "A song on the Music tab wouldn't play",
+          "test": "Test from {n}'s display"}
+
+
+def notify_phones(kind, note):
+    """Sends a phone notification to the family through ntfy."""
+    topic = load_secrets().get("ntfy_topic", "").strip()
+    if not topic:
+        return False
+    req = urllib.request.Request(
+        "https://ntfy.sh/" + topic, data=note.encode("utf-8"), method="POST",
+        headers={"Title": TITLES.get(kind, "Note from {n}'s display").format(n=PROFILE["name"]),
+                 "Priority": "high" if kind == "health concern" else "default",
+                 "Tags": "warning" if kind == "health concern" else "speech_balloon"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        return True
+    except Exception as e:
+        print("Phone notification failed:", e)
+        return False
+
+
+def read_notes(limit=200):
+    if not NOTES_PATH.exists():
+        return []
+    lines = NOTES_PATH.read_text(encoding="utf-8").splitlines()[-limit:]
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def ask(history, cfg, calendar=None, playing=""):
+    """history: list of {"role": "user"|"assistant", "content": str}.
+    playing: the song paused while she talks, if any."""
+    now = datetime.now(ZoneInfo(cfg.get("timezone", "America/New_York")))
+    headers = {"x-api-key": _key("anthropic_key"),
+               "anthropic-version": "2023-06-01",
+               "content-type": "application/json"}
+    messages = [{"role": m["role"], "content": m["content"]} for m in history[-12:]]
+    question = messages[-1]["content"] if messages else ""
+    add_note("question", question, now)
+    notified = False
+    for _ in range(3):
+        payload = {"model": cfg.get("claude_model", ASSISTANT_DEFAULTS["claude_model"]),
+                   # Thinking counts toward max_tokens, so leave plenty of room.
+                   # Low effort keeps these quick lookups fast.
+                   "max_tokens": 3000,
+                   "output_config": {"effort": cfg.get("claude_effort", "low")},
+                   # The long, rarely changing part is cached by the API, so each question
+                   # doesn't make Claude reread the whole sheet. The time goes last.
+                   "system": [
+                       {"type": "text", "text": system_prompt(cfg, now, calendar),
+                        "cache_control": {"type": "ephemeral"}},
+                       {"type": "text", "text": "Right now it is " + now.strftime('%A, %B ') + str(now.day)
+                        + f", {now.year}, at " + now.strftime('%I:%M %p').lstrip('0') + "."
+                        + (f" Music is playing right now: {playing}. It is paused while she talks, and it "
+                           "starts again after your answer unless you add <stop/> or play another song."
+                           if playing else "")},
+                   ],
+                   "tools": [NOTIFY_TOOL],
+                   "messages": messages}
+        body, _ = _post("https://api.anthropic.com/v1/messages", headers,
+                        json.dumps(payload).encode("utf-8"), timeout=45)
+        resp = json.loads(body)
+        text = " ".join(b["text"] for b in resp.get("content", []) if b.get("type") == "text").strip()
+        calls = [b for b in resp.get("content", []) if b.get("type") == "tool_use"]
+        if resp.get("stop_reason") != "tool_use" or not calls:
+            if not text:
+                print("Claude gave no answer. stop_reason:", resp.get("stop_reason"),
+                      "blocks:", [b.get("type") for b in resp.get("content", [])])
+                add_note("no answer", f'She asked: "{question}". The display could not answer it '
+                         f'(stop reason {resp.get("stop_reason")}).', now)
+                return f"I'm sorry, I'm not sure. I'll ask {family_or()}."
+            # Safety net: if she was told the family would hear about it, make sure they do.
+            names = "|".join(re.escape(n) for n in PROFILE["family"]) or "family"
+            if not notified and re.search(r"\bI(?:'ll| will|'m going to| am going to)\s+(?:ask|tell|let|text|check with|pass)\b[^.]{0,30}\b(?:" + names + r")\b", text or "", re.I):
+                add_note("for the family", f'She asked: "{question}". The display told her: "{text}"', now)
+            return text or "Sorry, I didn't catch that. Could you ask me again?"
+        messages.append({"role": "assistant", "content": resp["content"]})
+        results = []
+        notified = True
+        for c in calls:
+            inp = c.get("input", {})
+            add_note(inp.get("kind", "note"), inp.get("note", ""), now)
+            results.append({"type": "tool_result", "tool_use_id": c["id"],
+                            "content": f"Saved. {family_and()} will see it."})
+        messages.append({"role": "user", "content": results})
+    return f"I'm not sure. I'll ask {family_or()}."

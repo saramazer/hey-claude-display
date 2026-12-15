@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On-device wake word test</title>
+<style>
+  body { margin: 0; font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+         background: #faf7f2; color: #1d1d1d; }
+  main { padding: 3vh 4vw; }
+  h1 { font-size: 4vh; margin: 0 0 1vh; }
+  p.note { font-size: 2.4vh; margin: 0 0 2vh; color: #555; }
+  button { font-size: 3.5vh; padding: 1.5vh 4vw; border-radius: 1.5vh;
+           border: none; background: #1f5f8b; color: #fff; }
+  button:disabled { background: #6c8ea6; }
+  #status { font-size: 3vh; margin: 2vh 0; }
+  .meter { height: 4vh; background: #e6e1d8; border-radius: 2vh; overflow: hidden; }
+  #bar { height: 100%; width: 0; background: #1f5f8b; transition: width 80ms; }
+  #wake { font-size: 5vh; font-weight: 700; color: #1b7a3a; min-height: 7vh; margin-top: 2vh; }
+  #question { font-size: 4vh; min-height: 6vh; padding: 2vh; background: #fff; border-radius: 1.5vh; }
+  .stats { display: flex; gap: 4vw; font-size: 2.6vh; margin-top: 2vh; flex-wrap: wrap; }
+  #log { font-size: 2.2vh; margin-top: 2vh; max-height: 24vh; overflow: auto;
+         background: #fff; padding: 1vh 2vh; border-radius: 1.5vh; }
+</style>
+</head>
+<body>
+<main>
+  <h1>On-device wake word test</h1>
+  <p class="note" id="phrase">Loading the listening models. The first time can take a minute.</p>
+  <button id="go" disabled>Loading...</button>
+  <div id="status">Everything is heard and understood on this tablet. Nothing is sent anywhere.</div>
+  <div class="meter"><div id="bar"></div></div>
+  <div id="wake"></div>
+  <div id="question">&nbsp;</div>
+  <div class="stats">
+    <div>Listening for: <b id="uptime">0 min</b></div>
+    <div>Wake words heard: <b id="hits">0</b></div>
+    <div>Questions understood: <b id="qs">0</b></div>
+    <div>Last one took: <b id="took">-</b></div>
+    <div>Errors: <b id="errors">0</b></div>
+  </div>
+  <div id="log"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/ort.min.js"></script>
+<script type="module">
+import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2";
+
+// ---- Settings ----------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const WAKE_MODEL = params.get("model") || "auto";      // hey_claude.onnx once trained
+const ASR_MODEL = params.get("asr") === "tiny"
+  ? "onnx-community/whisper-tiny.en" : "onnx-community/whisper-base.en";
+const NAME = params.get("name") || "Mom";
+const THRESHOLD = 0.5;
+const SR = 16000, CHUNK = 1280, MEL_CONTEXT = 480;     // 80 ms chunks
+const PREROLL_CHUNKS = 13;     // keep ~1 s before the wake word fires
+const END_SILENCE_MS = 1500;   // this much quiet ends the question
+const WAIT_FOR_SPEECH_MS = 1800; // no question yet: ask "Yes?"
+const AFTER_PROMPT_MS = 7000;  // how long to wait after asking "Yes?"
+const MAX_QUESTION_MS = 15000;
+
+const $ = id => document.getElementById(id);
+let errors = 0, hits = 0, qs = 0;
+const log = msg => $("log").insertAdjacentHTML("afterbegin",
+  `<div>${new Date().toLocaleTimeString()}  ${msg}</div>`);
+const fail = msg => { errors++; $("errors").textContent = errors; log("error: " + msg); };
+const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+
+// ---- Wake word models (openWakeWord) -----------------------------------
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/";
+ort.env.wasm.numThreads = 1;
+let melSess, embSess, wakeSess, wakeSay;
+async function loadWake() {
+  const o = { executionProviders: ["wasm"] };
+  melSess = await ort.InferenceSession.create("/models/melspectrogram.onnx", o);
+  embSess = await ort.InferenceSession.create("/models/embedding_model.onnx", o);
+  const names = WAKE_MODEL === "auto" ? ["hey_claude.onnx", "hey_jarvis_v0.1.onnx"] : [WAKE_MODEL];
+  for (const n of names) {
+    try { wakeSess = await ort.InferenceSession.create("/models/" + n, o);
+          wakeSay = n.startsWith("hey_claude") ? "Hey Claude" : "Hey Jarvis"; break; } catch (e) {}
+  }
+  if (!wakeSess) throw new Error("No wake word model found. Run get-models.sh in Termux.");
+}
+
+let tail = new Float32Array(MEL_CONTEXT), mel = [], emb = [];
+function resetWake() {
+  mel = []; for (let i = 0; i < 76; i++) mel.push(new Float32Array(32).fill(1));
+  emb = []; for (let i = 0; i < 16; i++) emb.push(new Float32Array(96));
+}
+resetWake();
+
+async function wakeScore(chunk) {
+  const input = cat(tail, chunk);
+  tail = chunk.slice(chunk.length - MEL_CONTEXT);
+  const scaled = input.map(v => v * 32767);
+  const m = (await melSess.run({ [melSess.inputNames[0]]:
+    new ort.Tensor("float32", scaled, [1, scaled.length]) }))[melSess.outputNames[0]];
+  for (let f = 0; f < m.data.length / 32; f++) {
+    const row = new Float32Array(32);
+    for (let k = 0; k < 32; k++) row[k] = m.data[f * 32 + k] / 10 + 2;
+    mel.push(row);
+  }
+  if (mel.length > 228) mel = mel.slice(mel.length - 228);
+  const win = new Float32Array(76 * 32), s = mel.length - 76;
+  for (let f = 0; f < 76; f++) win.set(mel[s + f], f * 32);
+  const e = (await embSess.run({ [embSess.inputNames[0]]:
+    new ort.Tensor("float32", win, [1, 76, 32, 1]) }))[embSess.outputNames[0]];
+  emb.push(Float32Array.from(e.data)); if (emb.length > 16) emb.shift();
+  const feats = new Float32Array(16 * 96); emb.forEach((x, i) => feats.set(x, i * 96));
+  return (await wakeSess.run({ [wakeSess.inputNames[0]]:
+    new ort.Tensor("float32", feats, [1, 16, 96]) }))[wakeSess.outputNames[0]].data[0];
+}
+
+// ---- Speech to text on the tablet (Whisper) -----------------------------
+let asr;
+async function loadAsr() {
+  asr = await pipeline("automatic-speech-recognition", ASR_MODEL, { device: "wasm", dtype: "q8" });
+}
+// Remove the wake phrase (and close mishearings) from the start of the text.
+const WAKE_TEXT = /^\W*((hey|hi|a|okay|ok)[\s,]+)?(claude|cloud|clod|claud|clyde|jarvis|jervis|travis)\b[\s,.!?]*/i;
+
+// ---- Microphone: opened once and never handed off ------------------------
+let state = "off";   // listening | capturing | prompting | thinking
+let raw = new Float32Array(0), busy = false, warm = 0, cooldownUntil = 0;
+let preroll = [], question = [], qStart = 0, lastVoice = 0, heardSpeech = false, prompted = false;
+let noise = 0.005;
+
+async function startMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+    channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const ctx = new AudioContext({ sampleRate: SR });
+  const src = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = e => {
+    raw = cat(raw, e.inputBuffer.getChannelData(0));
+    if (!busy) drain();
+  };
+  src.connect(node); node.connect(ctx.destination);
+  warm = 25;
+}
+
+const rms = c => { let s = 0; for (const v of c) s += v * v; return Math.sqrt(s / c.length); };
+
+async function drain() {
+  busy = true;
+  try {
+    while (raw.length >= CHUNK) {
+      const chunk = raw.slice(0, CHUNK); raw = raw.slice(CHUNK);
+      const level = rms(chunk);
+      if (state === "listening") {
+        noise = noise * 0.98 + Math.min(level, 0.05) * 0.02;
+        preroll.push(chunk); if (preroll.length > PREROLL_CHUNKS) preroll.shift();
+        const score = await wakeScore(chunk);
+        $("bar").style.width = Math.min(100, score * 100) + "%";
+        if (warm > 0) { warm--; continue; }
+        if (score >= THRESHOLD && Date.now() > cooldownUntil) beginQuestion(score);
+      } else if (state === "capturing") {
+        question.push(chunk);
+        const now = Date.now();
+        // Skip the first moment so the tail of the wake word itself isn't counted.
+        if (now - qStart > 400 && level > Math.max(0.012, noise * 3)) { lastVoice = now; heardSpeech = true; }
+        const quiet = now - lastVoice;
+        if (!heardSpeech && !prompted && now - qStart > WAIT_FOR_SPEECH_MS) askYes();
+        else if (heardSpeech && quiet > END_SILENCE_MS) finishQuestion();
+        else if (!heardSpeech && prompted && now - qStart > AFTER_PROMPT_MS) finishQuestion();
+        else if (now - qStart > MAX_QUESTION_MS) finishQuestion();
+      }
+      // "prompting" and "thinking": audio is dropped.
+    }
+  } catch (e) { fail(e.message); }
+  busy = false;
+}
+
+function beginQuestion(score) {
+  hits++; $("hits").textContent = hits;
+  log(`wake word, score ${score.toFixed(2)}`);
+  $("wake").textContent = "I'm listening.";
+  $("question").textContent = " ";
+  question = preroll.slice();      // includes the words right after the wake word
+  preroll = [];
+  qStart = Date.now(); lastVoice = qStart; heardSpeech = false; prompted = false;
+  state = "capturing";
+}
+
+function askYes() {
+  prompted = true; state = "prompting";
+  $("wake").textContent = `Yes, ${NAME}?`;
+  const u = new SpeechSynthesisUtterance(`Yes, ${NAME}?`);
+  u.rate = 0.9;
+  const back = () => { question = []; qStart = Date.now(); lastVoice = qStart; state = "capturing"; };
+  u.onend = back; u.onerror = back;
+  speechSynthesis.speak(u);
+  setTimeout(() => { if (state === "prompting") back(); }, 3000);
+}
+
+async function finishQuestion() {
+  state = "thinking";
+  $("wake").textContent = "One moment...";
+  let len = 0; question.forEach(c => len += c.length);
+  const audio = new Float32Array(len); let o = 0;
+  for (const c of question) { audio.set(c, o); o += c.length; }
+  question = [];
+  const t0 = performance.now();
+  try {
+    const out = await asr(audio);
+    const took = ((performance.now() - t0) / 1000).toFixed(1);
+    $("took").textContent = took + " s";
+    let text = (out.text || "").trim();
+    log(`heard (${took} s): ${text}`);
+    text = text.replace(WAKE_TEXT, "").trim();
+    if (text && !/^\[.*\]$|^\(.*\)$/.test(text)) {
+      qs++; $("qs").textContent = qs;
+      $("question").textContent = text;
+      $("wake").textContent = "Got it.";
+    } else {
+      $("wake").textContent = "I didn't catch a question.";
+    }
+  } catch (e) { fail("transcribe: " + e.message); }
+  resetWake(); raw = new Float32Array(0);
+  cooldownUntil = Date.now() + 1500; warm = 12;
+  state = "listening";
+}
+
+// ---- Start -------------------------------------------------------------
+async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
+
+try {
+  await loadWake();
+  $("phrase").textContent = "Loading the speech model (first time only, about a minute)...";
+  await loadAsr();
+  $("phrase").textContent = `Say "${wakeSay}" and your question in one breath, like "${wakeSay}, what day is it?"`;
+  $("go").disabled = false; $("go").textContent = "Start listening";
+} catch (e) {
+  $("phrase").textContent = "Something didn't load. See the error below.";
+  fail(e.message);
+}
+
+$("go").onclick = async () => {
+  $("go").disabled = true; $("go").textContent = "Listening";
+  const started = Date.now(); keepAwake();
+  setInterval(() => { $("uptime").textContent = Math.floor((Date.now() - started) / 60000) + " min"; }, 10000);
+  try { await startMic(); state = "listening";
+        $("status").textContent = `Listening quietly for "${wakeSay}". Nothing leaves the tablet.`; }
+  catch (e) { fail("microphone: " + e.message); }
+};
+</script>
+</body>
+</html>

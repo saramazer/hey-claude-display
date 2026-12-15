@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#12263F">
+<title>Ask me anything</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+  /* Colors from the "ask me anything" mockup */
+  :root { --bg: #12263F; --panel: #24456B; --text: #FFFFFF; --soft: #D5DEEA; --accent: #FFD166; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+         background: var(--bg); color: var(--text); user-select: none; }
+  /* Screens cross-fade. --fade is short for answers and long (2.5 s) when the
+     main screen and the calendar take turns. */
+  .view { position: absolute; inset: 0; display: flex; flex-direction: column;
+          justify-content: center; padding: 5vh 6vw; box-sizing: border-box;
+          opacity: 0; visibility: hidden;
+          transition: opacity var(--fade, .35s) ease, visibility 0s linear var(--fade, .35s); }
+  .view.on { opacity: 1; visibility: visible; transition: opacity var(--fade, .35s) ease, visibility 0s; }
+  /* Calendar screen */
+  #cal { flex-direction: row; padding: 0; justify-content: flex-start; }
+  #cal .today { width: 31vw; box-sizing: border-box; background: #0C1B2E; padding: 7vh 3.4vw;
+                display: flex; flex-direction: column; justify-content: center; gap: 3.2vh; }
+  #cal .t1 { font-size: 3.8vh; color: var(--soft); }
+  #cal .t2 { font-size: 10.5vh; font-weight: 700; line-height: 1; }
+  #cal .t3 { font-size: 6.2vh; font-weight: 700; color: var(--accent); line-height: 1.1; }
+  #cal .rule { height: 3px; background: #3B5778; }
+  #cal .t4 { font-size: 6.2vh; font-weight: 700; line-height: 1.15; }
+  #cal .t5 { font-size: 8vh; line-height: 1; }
+  #cal .list { flex: 1; min-width: 0; box-sizing: border-box; padding: 5.5vh 3.8vw 4.5vh;
+               display: flex; flex-direction: column; gap: 2vh; }
+  #cal .head { font-size: 5vh; font-weight: 700; }
+  #cal .card { display: flex; gap: 2vw; align-items: center; background: var(--panel); color: #fff;
+               border-radius: 2.2vh; padding: 2.2vh 2vw; }
+  #cal .card.todaycard { background: #FFE9A8; color: #14181F; }
+  #cal .when { width: 18vw; flex-shrink: 0; }
+  #cal .day { font-size: 4.5vh; font-weight: 700; }
+  #cal .time { font-size: 3.75vh; }
+  #cal .what { min-width: 0; }
+  #cal .title { font-size: 4.75vh; font-weight: 700; line-height: 1.1; }
+  #cal .detail { font-size: 3.25vh; color: var(--soft); margin-top: .5vh; }
+  #cal .todaycard .detail { color: #3A3F47; }
+  #cal .none { font-size: 5vh; color: var(--soft); }
+  #cal .tip { margin-top: auto; font-size: 4vh; color: var(--soft); }
+  #cal .tip b { color: var(--accent); }
+  /* Music screen */
+  #music { align-items: flex-start; gap: 3.5vh; padding: 8vh 6vw; }
+  #music .clock { position: absolute; top: 5vh; right: 4.7vw; font-size: 4vh; color: var(--soft); }
+  #music .what { font-size: 5.5vh; color: var(--soft); }
+  #music .title { font-size: 12vh; font-weight: 700; line-height: 1.05; max-width: 54vw; }
+  #music .artist { font-size: 6.5vh; color: var(--accent); font-weight: 700; max-width: 54vw; }
+  #music .stop { margin-top: 3vh; background: var(--panel); border-radius: 2.2vh; padding: 2.7vh 2.4vw;
+                 font-size: 4.7vh; max-width: 54vw; }
+  #music .stop b { color: var(--accent); }
+  /* YouTube needs its player visible and at least 200 x 200 pixels. */
+  #ytwrap { position: absolute; right: 4.7vw; top: 50%; transform: translateY(-50%);
+            width: 34vw; aspect-ratio: 16 / 9; min-height: 210px; border-radius: 2vh; overflow: hidden; background: #000; }
+  #ytwrap iframe, #yt { width: 100%; height: 100%; border: 0; }
+  #ytcover { position: absolute; inset: 0; }   /* taps on the video stop the music too */
+  #home h1 { font-size: 12vh; line-height: 1.15; font-weight: 700; margin: 0; }
+  #home h1 .wake { color: var(--accent); }
+  #home .examples { margin-top: 5vh; font-size: 5.5vh; line-height: 1.35; color: var(--soft); }
+  #listen .big { font-size: 13vh; font-weight: 700; color: var(--accent); }
+  #listen .dot { display: inline-block; width: 6vh; height: 6vh; border-radius: 50%;
+                 background: var(--accent); margin-right: 3vw; vertical-align: middle;
+                 animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+  #listen .sub { font-size: 6vh; margin-top: 4vh; color: var(--soft); min-height: 8vh; }
+  #answer { justify-content: flex-start; }
+  #answer .q { font-size: 5.5vh; color: var(--soft); margin-bottom: 3vh; }
+  #answer .a { font-size: 11vh; line-height: 1.2; font-weight: 700; }
+  #answer .more { position: absolute; left: 6vw; bottom: 4vh; font-size: 5vh; color: var(--accent); }
+  #start { background: var(--panel); align-items: center; text-align: center; z-index: 5; }
+  #start .big { font-size: 12vh; font-weight: 700; }
+  #start .sub { font-size: 4.5vh; margin-top: 3vh; color: var(--soft); }
+  #status { position: absolute; right: 2vw; bottom: 1.5vh; font-size: 2.2vh; color: #7f93ad; z-index: 6; }
+</style>
+</head>
+<body>
+
+<section id="start" class="view on">
+  <div class="big">Tap to start</div>
+  <div class="sub">The display needs one tap after it restarts.</div>
+</section>
+
+<section id="home" class="view">
+  <h1><span class="name">Mom</span>, ask me anything that's on your mind. Start with <span class="wake">"<span class="wakename">Hey Claude</span>."</span></h1>
+  <div class="examples">
+    "<span class="wakename">Hey Claude</span>, when is my next doctor's appointment?"<br>
+    "<span class="wakename">Hey Claude</span>, where is my watch charger?"
+  </div>
+</section>
+
+<section id="cal" class="view">
+  <div class="today">
+    <div class="t1">Today is</div>
+    <div class="t2" id="cWeekday"></div>
+    <div class="t3" id="cPart"></div>
+    <div class="rule"></div>
+    <div class="t4" id="cDate"></div>
+    <div class="t5" id="cTime"></div>
+  </div>
+  <div class="list">
+    <div class="head">Coming up</div>
+    <div id="cEvents"></div>
+    <div class="tip">Ask me anything. Start with <b>"<span class="wakename">Hey Claude</span>."</b></div>
+  </div>
+</section>
+
+<section id="music" class="view">
+  <div class="clock" id="mClock"></div>
+  <svg aria-hidden="true" width="110" height="110" viewBox="0 0 24 24" fill="none" stroke="#FFD166" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="17" cy="16" r="3"></circle></svg>
+  <div class="what" id="mWhat">Playing your song</div>
+  <div class="title" id="mTitle"></div>
+  <div class="artist" id="mArtist"></div>
+  <div class="stop" id="mStop">To stop, say <b>"<span class="wakename">Hey Claude</span>, stop"</b> or touch the screen.</div>
+  <div id="ytwrap"><div id="yt"></div><div id="ytcover"></div></div>
+  <audio id="localSong"></audio>
+</section>
+
+<section id="listen" class="view">
+  <div class="big"><span class="dot"></span><span id="listenText">I'm listening.</span></div>
+  <div class="sub" id="heard"></div>
+</section>
+
+<section id="answer" class="view">
+  <div class="q" id="aq"></div>
+  <div class="a" id="aa"></div>
+  <div class="more" id="more"></div>
+</section>
+
+<div id="status"></div>
+<div id="rot" style="position:absolute;left:2vw;bottom:1.5vh;font-size:2.2vh;color:#7f93ad;z-index:6"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/ort.min.js"></script>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+// ---------------------------------------------------------------- settings
+const SR = 16000, CHUNK = 1280, MEL_CONTEXT = 480;   // 80 ms audio chunks
+const WAKE_MODELS = ["hey_claude.onnx", "hey_jarvis_v0.1.onnx"];
+let THRESHOLD = 0.5;          // can be set as wake_threshold in config.json
+// A softer score than THRESHOLD still starts listening, but only counts if the
+// speech-to-text then hears "Hey Claude" in the recording. This catches the
+// first "Hey Claude" without letting the TV wake the display.
+let MAYBE_THRESHOLD = 0.15;
+const HEARD_WAKE = /\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b/i;
+let WAKE_NAME = "Hey Claude";  // shown on screen; follows whichever model loads
+const PREROLL_CHUNKS = 13;        // ~1 s kept from before the wake word fires
+const END_SILENCE_MS = 1200;      // quiet this long ends a question
+const WAIT_FOR_SPEECH_MS = 1800;  // nothing said after the wake word: ask "Yes?"
+const AFTER_PROMPT_MS = 7000;
+const FOLLOW_UP_MS = 9000;        // after an answer, listen this long without the wake word
+const MAX_QUESTION_MS = 10000;
+const ANSWER_STAYS_MS = 45 * 1000;
+const WAKE_TEXT = /^\W*((hey|hi|a|okay|ok)[\s,]+)?(jarvis|jervis|travis|service|claude|cloud|clod)\b[\s,.!?]*/i;
+
+let NAME = "Mom";
+// The speech-to-text spells some family names the common way. Fix them before
+// they are shown ("You asked: ...") or sent to Claude.
+// Set in config.json as "name_fixes", for example {"Jon": "John"}.
+let NAME_FIXES = {}, FAMILY_AND = "your family", STAFF = "the staff";
+const fixNames = t => Object.entries(NAME_FIXES).reduce(
+  (x, [from, to]) => x.replace(new RegExp("\\b" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), to), t);
+const $ = id => document.getElementById(id);
+const status = t => { $("status").textContent = t || ""; };
+const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const STOP_WORDS = /^\W*(please\s+)?(stop|turn (it|that|the music|the song) off|turn off the (music|song)|that's enough|enough|quiet|be quiet|pause|no more music)\b/i;
+let current = "start", lastSwitch = 0, lastUse = 0, holdCalUntil = 0;
+let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
+function show(view, slow) {
+  document.body.style.setProperty("--fade", slow ? FADE_S + "s" : ".35s");
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === view));
+  if (view !== current) lastSwitch = Date.now();
+  current = view;
+}
+// The resting screen: the song if one is playing, otherwise the main screen.
+function restScreen() { if (music) show("music"); else show("home"); }
+
+// ---------------------------------------------------------------- wake word
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/";
+ort.env.wasm.numThreads = 1;
+let melSess, embSess, wakeSess;
+async function loadWake() {
+  const o = { executionProviders: ["wasm"] };
+  melSess = await ort.InferenceSession.create("/models/melspectrogram.onnx", o);
+  embSess = await ort.InferenceSession.create("/models/embedding_model.onnx", o);
+  for (const n of WAKE_MODELS) {
+    try {
+      wakeSess = await ort.InferenceSession.create("/models/" + n, o);
+      WAKE_NAME = n.startsWith("hey_claude") ? "Hey Claude" : "Hey Jarvis";
+      document.querySelectorAll(".wakename").forEach(x => x.textContent = WAKE_NAME);
+      return;
+    } catch (e) {}
+  }
+  throw new Error("wake word model missing (run get-models.sh)");
+}
+let tail = new Float32Array(MEL_CONTEXT), mel = [], emb = [];
+function resetWake() {
+  mel = []; for (let i = 0; i < 76; i++) mel.push(new Float32Array(32).fill(1));
+  emb = []; for (let i = 0; i < 16; i++) emb.push(new Float32Array(96));
+}
+resetWake();
+async function wakeScore(chunk) {
+  const input = cat(tail, chunk);
+  tail = chunk.slice(chunk.length - MEL_CONTEXT);
+  const scaled = input.map(v => v * 32767);
+  const m = (await melSess.run({ [melSess.inputNames[0]]:
+    new ort.Tensor("float32", scaled, [1, scaled.length]) }))[melSess.outputNames[0]];
+  for (let f = 0; f < m.data.length / 32; f++) {
+    const row = new Float32Array(32);
+    for (let k = 0; k < 32; k++) row[k] = m.data[f * 32 + k] / 10 + 2;
+    mel.push(row);
+  }
+  if (mel.length > 228) mel = mel.slice(mel.length - 228);
+  const win = new Float32Array(76 * 32), s = mel.length - 76;
+  for (let f = 0; f < 76; f++) win.set(mel[s + f], f * 32);
+  const e = (await embSess.run({ [embSess.inputNames[0]]:
+    new ort.Tensor("float32", win, [1, 76, 32, 1]) }))[embSess.outputNames[0]];
+  emb.push(Float32Array.from(e.data)); if (emb.length > 16) emb.shift();
+  const feats = new Float32Array(16 * 96); emb.forEach((x, i) => feats.set(x, i * 96));
+  return (await wakeSess.run({ [wakeSess.inputNames[0]]:
+    new ort.Tensor("float32", feats, [1, 16, 96]) }))[wakeSess.outputNames[0]].data[0];
+}
+
+// ---------------------------------------------------------------- microphone
+// state: listening (for the wake word) | capturing (a question) | busy (thinking or speaking)
+let state = "off", raw = new Float32Array(0), draining = false, warm = 0, cooldownUntil = 0;
+let preroll = [], question = [], qStart = 0, lastVoice = 0, heardSpeech = false;
+let mode = "wake", prompted = false, noise = 0.005, recent = [], burstPeak = 0;
+const DEBUG = new URLSearchParams(location.search).has("debug");
+
+// The microphone is restarted in place if it ever stops, without reloading
+// the page (a reload would need someone to tap "Tap to start" again).
+let mic = null, lastAudio = 0, restarting = false;
+async function startMic() {
+  // Chrome's noise suppression and automatic volume clip the start of speech
+  // after a quiet stretch, which can swallow the first "Hey Claude". The wake word
+  // model and the speech-to-text both do better with the plain sound. Echo
+  // cancellation stays on so the display's own voice and music don't wake it.
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+    channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+  const ctx = new AudioContext({ sampleRate: SR });
+  if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
+  const src = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = e => {
+    lastAudio = Date.now();
+    if (state === "busy" || state === "off") return;
+    raw = cat(raw, e.inputBuffer.getChannelData(0));
+    if (!draining) drain();
+  };
+  src.connect(node); node.connect(ctx.destination);
+  stream.getAudioTracks()[0].onended = () => restartMic("microphone stopped");
+  mic = { stream, ctx, node };
+  lastAudio = Date.now();
+  warm = 25;
+}
+function stopMic() {
+  if (!mic) return;
+  try { mic.node.disconnect(); } catch (e) {}
+  try { mic.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); } catch (e) {}
+  try { mic.ctx.close(); } catch (e) {}
+  mic = null;
+}
+async function restartMic(why) {
+  if (restarting || state === "off") return;
+  restarting = true;
+  status(why + ", reconnecting");
+  stopMic();
+  raw = new Float32Array(0); question = []; resetWake();
+  while (true) {
+    try { await startMic(); break; }
+    catch (e) { status("microphone unavailable, retrying"); await sleep(5000); }
+  }
+  restarting = false;
+  status("");
+  if (state === "capturing") backToListening(true);
+}
+
+const rms = c => { let s = 0; for (const v of c) s += v * v; return Math.sqrt(s / c.length); };
+
+async function drain() {
+  draining = true;
+  try {
+    while (raw.length >= CHUNK && (state === "listening" || state === "capturing")) {
+      const chunk = raw.slice(0, CHUNK); raw = raw.slice(CHUNK);
+      const level = rms(chunk);
+      if (state === "listening") {
+        recent.push(level); if (recent.length > 40) recent.shift();
+        noise = [...recent].sort((a, b) => a - b)[Math.floor(recent.length * 0.2)] || noise;
+        preroll.push(chunk); if (preroll.length > PREROLL_CHUNKS) preroll.shift();
+        const score = await wakeScore(chunk);
+        if (warm > 0) { warm--; continue; }
+        // With ?debug=1 the corner shows how strongly each "Hey Claude" scored,
+        // to help pick the wake word sensitivity on the setup page.
+        if (score > 0.1) burstPeak = Math.max(burstPeak, score);
+        else if (burstPeak > 0) {
+          if (DEBUG) status(`wake word score ${burstPeak.toFixed(2)} (wakes at ${THRESHOLD})`);
+          burstPeak = 0;
+        }
+        if (score >= THRESHOLD && Date.now() > cooldownUntil) beginCapture("wake");
+        else if (score >= MAYBE_THRESHOLD && Date.now() > cooldownUntil) beginCapture("maybe");
+      } else {
+        question.push(chunk);
+        const now = Date.now(), since = now - qStart;
+        if (since > 400 && level > Math.max(0.012, noise * 2.5)) {
+          if (!heardSpeech && mode === "followup") { $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen"); }
+          lastVoice = now; heardSpeech = true;
+        }
+        if (heardSpeech && now - lastVoice > END_SILENCE_MS) finishQuestion();
+        else if (!heardSpeech && mode === "wake" && !prompted && since > WAIT_FOR_SPEECH_MS) askYes();
+        else if (!heardSpeech && mode === "maybe" && since > WAIT_FOR_SPEECH_MS) finishQuestion();  // check the recording for "Hey Claude"
+        else if (!heardSpeech && mode === "followup" && since > FOLLOW_UP_MS) backToListening();
+        else if (!heardSpeech && mode === "button" && since > 7000) backToListening(true);
+        else if (!heardSpeech && prompted && since > AFTER_PROMPT_MS) backToListening(true);
+        else if (since > MAX_QUESTION_MS) finishQuestion();
+      }
+    }
+  } catch (e) { status("listening problem: " + e.message); }
+  draining = false;
+}
+
+function beginCapture(how) {
+  if (DEBUG && (how === "wake" || how === "maybe")) status(`${how === "wake" ? "woke" : "maybe woke"}, score ${burstPeak.toFixed(2)}`);
+  burstPeak = 0;
+  mode = how; prompted = false; holdCalUntil = 0;
+  if (music && !music.paused) pauseMusic();
+  question = (how === "wake" || how === "maybe") ? preroll.slice() : [];
+  preroll = [];
+  qStart = Date.now(); lastVoice = qStart; heardSpeech = false;
+  if (how !== "followup") { $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen"); }
+  state = "capturing";
+}
+
+// The big button, any key, or a tap on the screen works like the wake word.
+function manualWake() {
+  if (state === "listening") beginCapture("button");
+}
+document.addEventListener("keydown", e => { e.preventDefault(); manualWake(); });
+document.addEventListener("click", () => {
+  if (state === "off") return;
+  if (music && music.blocked) { startPlayback(); return; }        // Chrome wanted a tap first
+  if (music && !music.paused && state === "listening") { stopMusic(); return; }   // touch stops the song
+  manualWake();
+});
+
+async function askYes() {
+  prompted = true; state = "busy";
+  $("listenText").textContent = "Yes?";
+  await say("Yes?", true);
+  question = []; qStart = Date.now(); lastVoice = qStart; heardSpeech = false; raw = new Float32Array(0);
+  state = "capturing";
+}
+
+function backToListening(goHome) {
+  state = "listening"; raw = new Float32Array(0); resetWake();
+  cooldownUntil = Date.now() + 800; warm = 12; mode = "wake";
+  $("more").textContent = "";
+  if (music && music.paused) { resumeMusic(); history = []; return; }
+  if (goHome || !$("aa").textContent) { restScreen(); history = []; }
+  else if (current === "listen") show("answer");   // a follow-up that turned out to be noise
+}
+
+// ---------------------------------------------------------------- sending
+function toWav(chunks) {
+  let len = 0; chunks.forEach(c => len += c.length);
+  const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, len * 2, true);
+  let o = 44;
+  for (const c of chunks) for (const s of c) { const x = Math.max(-1, Math.min(1, s)); v.setInt16(o, x * 32767, true); o += 2; }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+function withTimeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
+async function postJson(url, obj) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj), signal: withTimeout(45000) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d;
+}
+
+let history = [], answerShownAt = 0;
+
+let tTalk = 0;
+async function finishQuestion() {
+  state = "busy";
+  const t0 = performance.now(), talkSecs = ((Date.now() - qStart) / 1000).toFixed(1);
+  const wasPrompted = prompted, how = mode;
+  const wav = toWav(question); question = [];
+  if (how !== "followup") $("listenText").textContent = "One moment.";
+  let text = "";
+  try {
+    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav, signal: withTimeout(20000) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
+    const heard = d.text || "";
+    if (how === "maybe" && !HEARD_WAKE.test(heard)) {   // not "Hey Claude" after all: go back quietly
+      if (DEBUG) status(`not the wake word: "${heard.slice(0, 40)}"`);
+      return backToListening(true);
+    }
+    text = fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
+  } catch (e) {
+    status("hearing problem: " + e.message);
+    await say("Sorry, I'm having trouble hearing right now. Please try again in a minute.", true);
+    return backToListening(true);
+  }
+  if (!text) {
+    if ((how === "wake" || how === "maybe") && !wasPrompted) { state = "capturing"; mode = "wake"; return askYes(); }
+    return backToListening(how !== "followup");
+  }
+  $("heard").textContent = text;
+  // "Stop" while a song is playing is handled right here, so the song is
+  // always really stopped and nothing can start it again later.
+  if (music && STOP_WORDS.test(text)) {
+    stopMusic(true); history = [];
+    $("aq").textContent = "You asked: " + text; $("aa").textContent = "Okay, I've stopped the music.";
+    show("answer"); answerShownAt = Date.now();
+    await say("Okay, I've stopped the music.");
+    lastUse = Date.now(); $("aa").textContent = "";
+    return backToListening(true);
+  }
+  if (how === "followup") { show("listen"); $("listenText").textContent = "One moment."; }
+  const t1 = performance.now();
+  history.push({ role: "user", content: text });
+  let answer, reply;
+  try {
+    const playing = music ? music.title + (music.artist ? " by " + music.artist : "") : "";
+    reply = await postJson("/api/ask", { history, playing });
+    answer = reply.answer;
+    status("");
+  } catch (e) {
+    status("answer problem: " + e.message);
+    history.pop();
+    await say(`Sorry, I can't answer right now. Please ask ${STAFF}, or try again in a minute.`, true);
+    return backToListening(true);
+  }
+  const t2 = performance.now();
+  const done = /<done\s*\/?>/.test(answer);
+  history.push({ role: "assistant", content: forScreen(answer) });
+  $("aq").textContent = "You asked: " + text;
+  $("aa").textContent = forScreen(answer);
+  $("more").textContent = "";
+  show("answer"); fitAnswer(); answerShownAt = Date.now();
+  window.timing = `recorded ${talkSecs}s · heard ${((t1 - t0) / 1000).toFixed(1)}s · answered ${((t2 - t1) / 1000).toFixed(1)}s`;
+  status(window.timing);
+  await say(forVoice(answer));
+  lastUse = Date.now();   // only a real answer pauses the taking turns, not a false wake-up or a tap
+  // Music and screen requests ride along at the end of the answer as tags.
+  if (reply.song) {
+    $("aa").textContent = ""; history = [];
+    stopMusic(true);           // a new song replaces the one that was paused
+    backToListening(true);
+    return playSong(reply.song);
+  }
+  if (/<stop\s*\/?>/.test(answer) || /stopped the music|turned (off )?the music( off)?/i.test(answer)) { await sleep(1500); stopMusic(); $("aa").textContent = ""; return backToListening(true); }
+  const scr = (answer.match(/<screen\s+name="(\w+)"/) || [])[1];
+  if (scr === "calendar") {
+    await sleep(1200); $("aa").textContent = ""; history = [];
+    backToListening(true);
+    holdCalUntil = Date.now() + CAL_HOLD_MS; show("cal"); return;
+  }
+  if (scr === "home") { await sleep(1200); $("aa").textContent = ""; return backToListening(true); }
+  if (music && music.paused) {   // a question in the middle of a song: back to the song
+    await sleep(1500); $("aa").textContent = ""; return backToListening(true);
+  }
+  if (done) {               // she said thanks or goodbye: back to the start shortly
+    await sleep(4000);
+    $("aa").textContent = "";
+    return backToListening(true);
+  }
+  // Follow-up: listen for a moment without the wake word.
+  $("more").textContent = "You can ask me something else.";
+  raw = new Float32Array(0);
+  beginCapture("followup");
+}
+
+// Start answers very large, and step down only if they would run off the screen.
+function fitAnswer() {
+  const el = $("aa"), box = $("answer");
+  const room = () => box.clientHeight - el.offsetTop - box.clientHeight * 0.12;
+  for (let vh = 11; vh >= 5; vh -= 0.5) {
+    el.style.fontSize = vh + "vh";
+    if (el.scrollHeight <= room()) break;
+  }
+}
+
+// ---------------------------------------------------------------- speaking
+// Claude marks room numbers and codes as <digits>3122</digits>:
+// the screen shows 3122, the voice says "3, 1, 2, 2".
+// Claude also adds <play song="3"/>, <stop/> and <screen name="calendar"/>,
+// which are never shown or spoken.
+// Digits are spelled out as words ("three, one, two, two"). The voice service
+// sometimes swallowed a repeated digit when it was given "3, 1, 2, 2".
+const DIGIT_WORDS = { 0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine" };
+const TAGS = /<(done|stop)\s*\/?>|<play\s[^>]*>|<screen\s[^>]*>/g;
+const forScreen = t => t.replace(TAGS, "").replace(/<\/?digits>/g, "").trim();
+// Phone numbers are read in groups: "2, 4, 0... 4, 0, 1... 4, 6, 3, 9".
+// Words the voice says wrong, spelled the way they sound. The screen keeps the real spelling.
+// Set in config.json as "say_like", for example {"Nguyen": "Win"}.
+let SAY_LIKE = {};
+const sayLike = t => Object.entries(SAY_LIKE).reduce(
+  (x, [w, sound]) => x.replace(new RegExp("\\b" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), sound), t)
+  // Digits already split up, like "3, 1, 2, 2", become words too. Otherwise the voice
+  // can read "2 may" as "May second".
+  .replace(/\b\d(?:\s*,\s*\d)+\b/g, m => m.split(/\s*,\s*/).map(n => DIGIT_WORDS[n]).join(", "));
+const forVoice = t => sayLike(t).replace(TAGS, "").replace(/<digits>\s*([0-9 ()-]+?)\s*<\/digits>/g,
+  (m, d) => d.split(/[\s()-]+/).filter(Boolean).map(g => g.split("").map(n => DIGIT_WORDS[n] || n).join(", ")).join("... "))
+  .replace(/<\/?digits>/g, "");
+let yesAudio = null;
+// Speak one sentence at a time. The first sentence is short, so its audio is
+// ready almost at once; the rest are prepared while it plays.
+function sentences(text) {
+  const safe = text.replace(/\b(Dr|Mr|Mrs|Ms|St)\./g, "$1\u2024");   // keep "Dr. Smith" together
+  let parts = safe.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [safe];
+  const out = [];
+  for (const p of parts.map(x => x.replace(/\u2024/g, ".").trim()).filter(Boolean)) {
+    if (out.length && out[out.length - 1].length < 25) out[out.length - 1] += " " + p;   // don't send tiny scraps
+    else out.push(p);
+  }
+  return out;
+}
+async function clip(textPart) {
+  const r = await fetch("/api/speak", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ text: textPart }), signal: withTimeout(20000) });
+  if (!r.ok) throw new Error("voice " + r.status);
+  return URL.createObjectURL(await r.blob());
+}
+function playUrl(url, onStart) {
+  return new Promise((res, rej) => {
+    const a = new Audio(url);
+    a.onplaying = () => onStart && onStart();
+    a.onended = res; a.onerror = rej; a.play().catch(rej);
+  });
+}
+function builtInVoice(text) {
+  return new Promise(res => {
+    const u = new SpeechSynthesisUtterance(text); u.rate = 0.9; u.onend = res; u.onerror = res;
+    speechSynthesis.speak(u); setTimeout(res, 15000);
+  });
+}
+async function say(text, isPrompt) {
+  state = "busy";
+  if (isPrompt && text.startsWith("Yes") && yesAudio) {
+    try { await playUrl(yesAudio); } catch (e) { await builtInVoice(text); }
+    await sleep(300); return;
+  }
+  const parts = sentences(text);
+  const tv = performance.now();
+  // Ask for every sentence's audio now; play them in order as each is ready.
+  const pending = parts.map(p => clip(p).catch(() => null));
+  for (let i = 0; i < parts.length; i++) {
+    const url = await pending[i];
+    const onStart = i === 0 && !isPrompt && window.timing
+      ? () => status(window.timing + ` · voice ${((performance.now() - tv) / 1000).toFixed(1)}s`) : null;
+    try { if (!url) throw new Error("no audio"); await playUrl(url, onStart); }
+    catch (e) { await builtInVoice(parts[i]); }
+    if (url) URL.revokeObjectURL(url);
+  }
+  await sleep(300);   // let the room go quiet before listening again
+}
+
+// ---------------------------------------------------------------- watchdog
+// Checks once a second, even if no sound is coming in.
+let busySince = 0, lastState = "";
+setInterval(() => {
+  if (state !== lastState) { lastState = state; if (state === "busy") busySince = Date.now(); }
+  if (state === "off" || restarting) return;
+  const now = Date.now();
+  if ((state === "listening" || state === "capturing") && now - lastAudio > 4000) {
+    restartMic("microphone went quiet"); return;
+  }
+  const track = mic && mic.stream.getAudioTracks()[0];
+  if (track && (track.readyState === "ended" || (track.muted && now - (track.mutedSince ||= now) > 5000))) {
+    restartMic("microphone was switched off"); return;
+  }
+  if (track && !track.muted) track.mutedSince = 0;
+  if (mic && mic.ctx.state === "suspended") mic.ctx.resume().catch(() => {});
+  if (state === "capturing" && now - qStart > MAX_QUESTION_MS + 3000) {
+    if (heardSpeech) finishQuestion(); else backToListening(true);
+  }
+  if (state === "busy" && now - busySince > 90000) {   // something hung: start over
+    speechSynthesis.cancel(); backToListening(true);
+  }
+}, 1000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state !== "off" && Date.now() - lastAudio > 2000) restartMic("screen came back on");
+});
+
+// ---------------------------------------------------------------- housekeeping
+setInterval(() => {
+  // Safety net: never leave "I'm listening" on screen when it isn't listening for a question.
+  if (state === "listening" && current === "listen" && Date.now() - lastSwitch > 3000) {
+    if ($("aa").textContent) show("answer"); else restScreen();
+  }
+  if (state === "listening" && current === "answer" && Date.now() - answerShownAt > ANSWER_STAYS_MS) {
+    restScreen(); history = []; $("aa").textContent = "";
+  }
+}, 5000);
+
+// ---------------------------------------------------------------- taking turns
+// The main screen and the calendar take turns, with a slow fade. They hold
+// still for a couple of minutes after she uses the display, and while a song plays.
+function rotationWhy(now) {   // for ?debug=1: why the screens are or aren't taking turns
+  if (state !== "listening") return `not switching: ${state}`;
+  if (music) return "not switching: a song is on";
+  if (current !== "home" && current !== "cal") return `not switching: on the ${current} screen`;
+  if (now < holdCalUntil) return `calendar held ${Math.ceil((holdCalUntil - now) / 1000)}s more`;
+  if (now - lastUse < PAUSE_AFTER_USE_MS) return `paused after use, ${Math.ceil((PAUSE_AFTER_USE_MS - (now - lastUse)) / 1000)}s more`;
+  return `next switch in ${Math.max(0, Math.ceil((ROTATE_MS - (now - lastSwitch)) / 1000))}s`;
+}
+setInterval(() => {
+  if (DEBUG) $("rot").textContent = rotationWhy(Date.now());
+  if (state !== "listening" || music || (current !== "home" && current !== "cal")) return;
+  const now = Date.now();
+  if (now < holdCalUntil || now - lastUse < PAUSE_AFTER_USE_MS) return;
+  if (now - lastSwitch >= ROTATE_MS) show(current === "home" ? "cal" : "home", true);
+}, 1000);
+
+// ---------------------------------------------------------------- calendar screen
+const PARTS = h => h < 12 ? "Morning" : h < 17 ? "Afternoon" : h < 21 ? "Evening" : "Night";
+function tickClock() {
+  const d = new Date();
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  $("cWeekday").textContent = d.toLocaleDateString("en-US", { weekday: "long" });
+  $("cPart").textContent = PARTS(d.getHours());
+  $("cDate").textContent = d.toLocaleDateString("en-US", { month: "long", day: "numeric" });
+  $("cTime").textContent = time;
+  $("mClock").textContent = d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) + "  ·  " + time;
+}
+const esc = t => String(t || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+async function loadCalendar() {
+  try {
+    const st = await (await fetch("/api/state", { signal: withTimeout(15000) })).json();
+    const ev = st.events || [];
+    $("cEvents").innerHTML = ev.length ? ev.map(e => `
+      <div class="card${e.is_today ? " todaycard" : ""}">
+        <div class="when"><div class="day">${esc(e.day_label)}</div><div class="time">${esc(e.time_label)}</div></div>
+        <div class="what"><div class="title">${esc(e.title)}</div>${e.detail ? `<div class="detail">${esc(e.detail)}</div>` : ""}</div>
+      </div>`).join("") : `<div class="none">Nothing on the calendar this week.</div>`;
+    $("cEvents").style.display = "flex"; $("cEvents").style.flexDirection = "column"; $("cEvents").style.gap = "2vh";
+  } catch (e) {}
+}
+tickClock(); setInterval(tickClock, 15000);
+loadCalendar(); setInterval(loadCalendar, 60000);
+
+// ---------------------------------------------------------------- music
+// music = { title, artist, kind: "youtube" | "file", paused, blocked }
+let music = null, ytPlayer = null, ytReady = false, startCheck = null;
+window.onYouTubeIframeAPIReady = () => { ytReady = true; };
+function setMusicScreen(song) {
+  $("mWhat").textContent = "Playing your song";
+  $("mTitle").textContent = song.title; $("mArtist").textContent = song.artist || "";
+  $("mStop").innerHTML = `To stop, say <b>"${WAKE_NAME}, stop"</b> or touch the screen.`;
+  $("ytwrap").style.display = song.youtube ? "block" : "none";
+}
+async function songProblem(why) {
+  const t = music ? music.title : "A song";
+  stopMusic();
+  try { await postJson("/api/song-problem", { title: t, why }); } catch (e) {}
+  if (state === "listening") {
+    state = "busy";
+    await say(`I'm sorry, that song won't play right now. I'll let ${FAMILY_AND} know.`);
+    backToListening(true);
+  }
+}
+async function playSong(song) {
+  stopMusic(true);
+  if (song.problem) return songProblem(song.problem);
+  music = { title: song.title, artist: song.artist, kind: song.youtube ? "youtube" : "file", paused: false, blocked: false };
+  setMusicScreen(song); show("music");
+  if (song.file) {
+    const a = $("localSong"); a.src = song.file;
+    a.onended = () => { stopMusic(); };
+    a.onerror = () => songProblem("the music file could not be played");
+    return startPlayback();
+  }
+  for (let i = 0; i < 50 && !ytReady; i++) await sleep(200);
+  if (!ytReady) return songProblem("YouTube did not load. Check the tablet's internet");
+  $("yt").outerHTML = '<div id="yt"></div>';
+  ytPlayer = new YT.Player("yt", {
+    videoId: song.youtube,
+    playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, modestbranding: 1, iv_load_policy: 3 },
+    events: {
+      onReady: () => startPlayback(),
+      onStateChange: e => {
+        if (e.data === YT.PlayerState.PLAYING && music) { music.blocked = false; $("mWhat").textContent = "Playing your song"; }
+        if (e.data === YT.PlayerState.ENDED) stopMusic();
+      },
+      onError: e => songProblem({ 2: "the link is not right", 5: "the player had a problem",
+        100: "the video was removed or is private", 101: "the owner does not allow it to play on other sites",
+        150: "the owner does not allow it to play on other sites" }[e.data] || "YouTube error " + e.data),
+    },
+  });
+}
+function startPlayback() {
+  if (!music) return;
+  if (music.kind === "file") $("localSong").play().catch(() => blockedNotice());
+  else if (ytPlayer && ytPlayer.playVideo) ytPlayer.playVideo();
+  clearTimeout(startCheck);
+  startCheck = setTimeout(() => {   // Chrome sometimes wants a tap before music can start
+    if (!music || music.paused) return;
+    const playingNow = music.kind === "file" ? !$("localSong").paused
+      : ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState() === YT.PlayerState.PLAYING;
+    if (!playingNow) blockedNotice();
+  }, 8000);
+}
+function blockedNotice() {
+  if (!music) return;
+  music.blocked = true;
+  $("mWhat").textContent = "Touch the screen to start the song";
+}
+function pauseMusic() {
+  if (!music) return;
+  music.paused = true;
+  if (music.kind === "file") $("localSong").pause();
+  else if (ytPlayer && ytPlayer.pauseVideo) ytPlayer.pauseVideo();
+}
+function resumeMusic() {
+  if (!music) return;
+  music.paused = false; show("music");
+  startPlayback();
+}
+function stopMusic(quiet) {
+  clearTimeout(startCheck);
+  const was = !!music;
+  music = null;
+  try { $("localSong").pause(); $("localSong").removeAttribute("src"); } catch (e) {}
+  try { if (ytPlayer && ytPlayer.destroy) ytPlayer.destroy(); } catch (e) {}
+  ytPlayer = null;
+  if (was && !quiet && state === "listening") { lastUse = Date.now(); show("home"); }
+}
+async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
+
+const ready = (async () => {
+  try {
+    const c = await (await fetch("/api/config")).json();
+    NAME = c.name || NAME;
+    NAME_FIXES = c.name_fixes || {}; SAY_LIKE = c.say_like || {};
+    FAMILY_AND = c.family_and || FAMILY_AND; STAFF = c.staff || STAFF;
+    if (c.wake_threshold) THRESHOLD = Number(c.wake_threshold);
+    if (c.wake_confirm_threshold) MAYBE_THRESHOLD = Math.min(Number(c.wake_confirm_threshold), THRESHOLD);
+    if (c.rotate_seconds) ROTATE_MS = Number(c.rotate_seconds) * 1000;
+    if (c.fade_seconds) FADE_S = Number(c.fade_seconds);
+    if (c.pause_rotation_after_use_seconds) PAUSE_AFTER_USE_MS = Number(c.pause_rotation_after_use_seconds) * 1000;
+    if (c.calendar_hold_seconds) CAL_HOLD_MS = Number(c.calendar_hold_seconds) * 1000;
+  } catch (e) {}
+  document.querySelectorAll(".name").forEach(n => n.textContent = NAME);
+  await loadWake();
+  try {
+    const r = await fetch("/api/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Yes?" }) });
+    if (r.ok) yesAudio = URL.createObjectURL(await r.blob());
+  } catch (e) {}
+})();
+
+// Full screen hides Chrome's address bar and the Android buttons. It needs a
+// tap, so it happens on "Tap to start" and again on any tap if it was lost.
+function goFullScreen() {
+  const el = document.documentElement;
+  if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+}
+document.addEventListener("click", goFullScreen, true);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+$("start").addEventListener("click", async e => {
+  e.stopPropagation();
+  if (state !== "off") return;
+  $("start").querySelector(".big").textContent = "Starting...";
+  try {
+    await ready;
+    await startMic();
+    keepAwake();
+    state = "listening"; lastUse = 0; show("home");
+  } catch (err) {
+    $("start").querySelector(".big").textContent = "Tap to start";
+    status("could not start: " + err.message);
+  }
+}, true);
+</script>
+</body>
+</html>

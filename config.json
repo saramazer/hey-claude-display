@@ -1,0 +1,25 @@
+{
+  "timezone": "America/New_York",
+  "days_ahead": 7,
+  "max_events": 4,
+  "refresh_minutes": 5,
+  "port": 8080,
+  "name": "Mom",
+  "about": "She is 82 and has memory loss. She lives at Maple Grove, an assisted living community, with her husband Dad. Her son Alex and daughter-in-law Sam wrote the answers below.",
+  "family": [
+    "Alex",
+    "Sam"
+  ],
+  "staff": "the Maple Grove staff",
+  "keyterms": [
+    "Dad",
+    "Maple Grove",
+    "Dr. Smith"
+  ],
+  "name_fixes": {
+    "Jon": "John"
+  },
+  "say_like": {
+    "Nguyen": "Win"
+  }
+}

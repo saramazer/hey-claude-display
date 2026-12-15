@@ -1,0 +1,76 @@
+{
+ "source": "Sample answers (fallback when no Google Sheet is connected)",
+ "answers": [
+  [
+   "Home",
+   "What is my room number?",
+   "Your room number is 1234.",
+   null
+  ],
+  [
+   "Where things are",
+   "Where are my glasses?",
+   "Your glasses are usually on the table next to your chair.",
+   null
+  ],
+  [
+   "Family",
+   "Who is Alex?",
+   "Alex is your son. He is married to Sam.",
+   null
+  ],
+  [
+   "Family",
+   "Who is Sam?",
+   "Sam is your daughter-in-law. She is married to your son, Alex.",
+   null
+  ],
+  [
+   "Hair",
+   "When do I get my hair done?",
+   "You get your hair done every Wednesday at 12:30, downstairs in your building.",
+   null
+  ],
+  [
+   "Meals",
+   "When is lunch?",
+   "Lunch is served from 11:30 to 1:00 in the dining room.",
+   null
+  ]
+ ],
+ "schedule": [
+  [
+   "Hair: wash and style",
+   "Every Wednesday at 12:30 PM",
+   "",
+   "Downstairs in her building."
+  ],
+  [
+   "Morning medicines",
+   "Around 8 AM, every day",
+   "Staff",
+   "Staff bring them to her."
+  ]
+ ],
+ "medicine": [
+  [
+   "When do I get my medicine?",
+   "Before 8:00 AM",
+   "The staff will bring your morning medicines around 8 o'clock."
+  ]
+ ],
+ "rules": [
+  [
+   "Never state doses or amounts of any medicine.",
+   "The staff manage all of that."
+  ],
+  [
+   "Never say \"you already asked\" or \"remember\". Answer every time as if it is the first time.",
+   "Repeated questions are expected."
+  ],
+  [
+   "If no answer is on file, say you'll ask the family, and send them the question.",
+   "New answers come from the family, never from guessing."
+  ]
+ ]
+}

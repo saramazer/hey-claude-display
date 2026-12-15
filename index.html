@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendar display</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; cursor: none; }
+  body {
+    display: flex;
+    font-family: "Atkinson Hyperlegible", "DejaVu Sans", Verdana, Arial, sans-serif;
+    background: #FBFAF6; color: #14181F;
+  }
+  #today {
+    width: 33.4%; height: 100%; background: #12263F; color: #FFFFFF;
+    padding: 7vh 3.4vw; display: flex; flex-direction: column;
+    justify-content: center; gap: 3.5vh; overflow: hidden;
+  }
+  #today .label { font-size: 3.75vh; color: #D5DEEA; }
+  #dayname { font-size: 11vh; font-weight: 700; line-height: 1; white-space: nowrap; }
+  #daypart { font-size: 6.25vh; font-weight: 700; color: #FFD166; line-height: 1.1; }
+  #today hr { width: 100%; height: 0.4vh; background: #3B5778; border: 0; margin: 0; }
+  #datetext { font-size: 6.5vh; font-weight: 700; line-height: 1.15; white-space: nowrap; }
+  #clock { font-size: 8vh; line-height: 1; white-space: nowrap; }
+  #week {
+    flex: 1; min-width: 0; height: 100%; padding: 5vh 3.4vw;
+    display: flex; flex-direction: column; gap: 2.25vh;
+  }
+  h1 { margin: 0; font-size: 4.75vh; font-weight: 700; }
+  #events { display: flex; flex-direction: column; gap: 1.75vh; min-height: 0; overflow: hidden; }
+  .event {
+    display: flex; gap: 1.9vw; align-items: center; background: #FFFFFF;
+    border: 0.25vh solid #8A8F98; border-radius: 2vh; padding: 2.25vh 1.9vw;
+  }
+  .event.today { background: #FFE9A8; border: 0.4vh solid #14181F; }
+  .event .when { width: 14vw; flex-shrink: 0; }
+  .event .day { font-size: 4.25vh; font-weight: 700; }
+  .event .time { font-size: 3.75vh; }
+  .event .what { min-width: 0; }
+  .event .title { font-size: 4.5vh; font-weight: 700; line-height: 1.15; }
+  .event .detail { font-size: 3vh; line-height: 1.25; }
+  #empty { font-size: 4.5vh; padding: 3vh 0; }
+  #tip {
+    margin-top: auto; display: flex; gap: 1.7vw; align-items: center;
+    background: #12263F; color: #FFFFFF; border-radius: 2vh; padding: 2.5vh 2vw;
+  }
+  #tip svg { width: 7.5vh; height: 7.5vh; flex-shrink: 0; }
+  #tip .main { font-size: 4vh; font-weight: 700; }
+  #tip .main span { color: #FFD166; }
+  #tip .try { font-size: 2.9vh; color: #D5DEEA; }
+  #note { position: fixed; right: 1vw; top: 1vh; font-size: 2vh; color: #4A5260; }
+</style>
+</head>
+<body>
+<section id="today" aria-label="Today">
+  <div class="label">Today is</div>
+  <div id="dayname"></div>
+  <div id="daypart"></div>
+  <hr>
+  <div id="datetext"></div>
+  <div id="clock"></div>
+</section>
+<section id="week" aria-label="This week">
+  <h1>Coming up this week</h1>
+  <div id="events"></div>
+  <div id="tip">
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="#FFD166" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v4"></path></svg>
+    <div>
+      <div class="main">Have a question? Say <span>"Hey Claude"</span></div>
+      <div class="try">Try: "Hey Claude, when is my next hair appointment?"</div>
+    </div>
+  </div>
+</section>
+<div id="note"></div>
+<script>
+const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const el = (id) => document.getElementById(id);
+
+function partOfDay(h) {
+  if (h >= 5 && h < 12) return "Morning";
+  if (h >= 12 && h < 17) return "Afternoon";
+  if (h >= 17 && h < 21) return "Evening";
+  return "Night";
+}
+
+// Shrink a line of text until it fits its panel.
+function fit(node, startVh) {
+  let size = startVh;
+  node.style.fontSize = size + "vh";
+  while (node.scrollWidth > node.clientWidth && size > 3) {
+    size -= 0.25;
+    node.style.fontSize = size + "vh";
+  }
+}
+
+let lastDay = -1;
+function tick() {
+  const now = new Date();
+  el("dayname").textContent = DAYS[now.getDay()];
+  el("daypart").textContent = partOfDay(now.getHours());
+  el("datetext").textContent = MONTHS[now.getMonth()] + " " + now.getDate();
+  const h = now.getHours() % 12 || 12;
+  const m = String(now.getMinutes()).padStart(2, "0");
+  el("clock").textContent = h + ":" + m + (now.getHours() < 12 ? " AM" : " PM");
+  fit(el("dayname"), 11);
+  fit(el("datetext"), 6.5);
+  if (lastDay !== -1 && lastDay !== now.getDate()) loadEvents();
+  lastDay = now.getDate();
+}
+
+function addText(parent, cls, text) {
+  const d = document.createElement("div");
+  d.className = cls;
+  d.textContent = text;
+  parent.appendChild(d);
+  return d;
+}
+
+function render(state) {
+  const box = el("events");
+  box.replaceChildren();
+  if (!state.events.length) {
+    addText(box, "", "Nothing is scheduled this week.").id = "empty";
+  }
+  for (const ev of state.events) {
+    const row = document.createElement("div");
+    row.className = "event" + (ev.is_today ? " today" : "");
+    const when = addText(row, "when", "");
+    addText(when, "day", ev.day_label);
+    addText(when, "time", ev.time_label);
+    const what = addText(row, "what", "");
+    addText(what, "title", ev.title);
+    if (ev.detail) addText(what, "detail", ev.detail);
+    box.appendChild(row);
+  }
+  el("note").textContent = state.demo ? "Sample appointments (no calendar connected yet)" : "";
+}
+
+async function loadEvents() {
+  try {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    render(await res.json());
+  } catch (e) {
+    /* keep whatever is on screen; try again next minute */
+  }
+}
+
+tick();
+loadEvents();
+setInterval(tick, 5000);
+setInterval(loadEvents, 60000);
+window.addEventListener("resize", tick);
+</script>
+</body>
+</html>

@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Calendar display server.
+
+Reads a Google Calendar through its private iCal address, works out the
+appointments for the coming week, and serves the display page.
+
+Uses only the Python standard library, so nothing needs to be installed.
+Run:  python3 server.py
+Then open http://localhost:8080 in a browser (full screen on the Pi).
+"""
+import html
+import json
+import re
+import urllib.parse
+import sys
+import threading
+import time
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import assistant
+import sheet
+
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = HERE / "config.json"
+CACHE_PATH = HERE / "calendar_cache.ics"
+
+DEFAULTS = {
+    "ics_url": "",
+    "timezone": "America/New_York",
+    "days_ahead": 7,
+    "max_events": 4,
+    "refresh_minutes": 5,
+    "port": 8080,
+    "calendar_days_for_answers": 120,   # how far ahead Claude can see appointments
+    "wake_confirm_threshold": 0.15,     # softer wake score, confirmed by the speech-to-text
+    "rotate_seconds": 45,               # main screen and calendar screen take turns
+    "fade_seconds": 2.5,
+    "pause_rotation_after_use_seconds": 30,
+    "calendar_hold_seconds": 180,       # "show me the calendar" keeps it up this long
+    **assistant.ASSISTANT_DEFAULTS,
+}
+
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    return cfg
+
+
+# ---------------------------------------------------------------- iCal parsing
+
+def unfold(text):
+    """Join continuation lines (lines that start with a space or tab)."""
+    lines = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if raw[:1] in (" ", "\t") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    return lines
+
+
+def unescape(value):
+    out, i = [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value):
+            nxt = value[i + 1]
+            out.append("\n" if nxt in "nN" else nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def split_prop(line):
+    """'DTSTART;TZID=X:2026...' -> ('DTSTART', {'TZID': 'X'}, '2026...')"""
+    in_quotes, colon = False, -1
+    for i, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ":" and not in_quotes:
+            colon = i
+            break
+    if colon < 0:
+        return None
+    head, value = line[:colon], line[colon + 1:]
+    parts = head.split(";")
+    params = {}
+    for p in parts[1:]:
+        if "=" in p:
+            k, v = p.split("=", 1)
+            params[k.upper()] = v.strip('"')
+    return parts[0].upper(), params, value
+
+
+def parse_when(value, params, default_tz):
+    """Return (datetime in its own zone, is_all_day)."""
+    value = value.strip()
+    if params.get("VALUE") == "DATE" or re.fullmatch(r"\d{8}", value):
+        d = datetime.strptime(value[:8], "%Y%m%d")
+        return d.replace(tzinfo=default_tz), True
+    if value.endswith("Z"):
+        d = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
+        return d.replace(tzinfo=timezone.utc), False
+    d = datetime.strptime(value, "%Y%m%dT%H%M%S")
+    tz = default_tz
+    if "TZID" in params:
+        try:
+            tz = ZoneInfo(params["TZID"])
+        except Exception:
+            tz = default_tz
+    return d.replace(tzinfo=tz), False
+
+
+def parse_events(text, default_tz):
+    events, cur = [], None
+    for line in unfold(text):
+        if line == "BEGIN:VEVENT":
+            cur = {"exdates": [], "rrule": None, "recurrence_id": None,
+                   "summary": "", "location": "", "description": "",
+                   "status": "", "uid": "", "start": None, "all_day": False}
+        elif line == "END:VEVENT":
+            if cur and cur["start"] is not None:
+                events.append(cur)
+            cur = None
+        elif cur is not None:
+            prop = split_prop(line)
+            if not prop:
+                continue
+            name, params, value = prop
+            try:
+                if name == "DTSTART":
+                    cur["start"], cur["all_day"] = parse_when(value, params, default_tz)
+                elif name == "RRULE":
+                    cur["rrule"] = dict(
+                        kv.split("=", 1) for kv in value.split(";") if "=" in kv)
+                elif name == "EXDATE":
+                    for v in value.split(","):
+                        cur["exdates"].append(parse_when(v, params, default_tz)[0])
+                elif name == "RECURRENCE-ID":
+                    cur["recurrence_id"] = parse_when(value, params, default_tz)[0]
+                elif name == "SUMMARY":
+                    cur["summary"] = unescape(value).strip()
+                elif name == "LOCATION":
+                    cur["location"] = unescape(value).strip()
+                elif name == "DESCRIPTION":
+                    cur["description"] = unescape(value).strip()
+                elif name == "STATUS":
+                    cur["status"] = value.strip().upper()
+                elif name == "UID":
+                    cur["uid"] = value.strip()
+            except ValueError:
+                continue
+    return events
+
+
+# ---------------------------------------------------------- repeating events
+
+def add_months(d, months):
+    m = d.month - 1 + months
+    return d.year + m // 12, m % 12 + 1
+
+
+def nth_weekday(year, month, weekday, n):
+    """n-th (1..5, or -1 for last) given weekday of a month, or None."""
+    if n > 0:
+        first = date(year, month, 1)
+        day = 1 + (weekday - first.weekday()) % 7 + 7 * (n - 1)
+    else:
+        ny, nm = add_months(date(year, month, 1), 1)
+        last = date(ny, nm, 1) - timedelta(days=1)
+        day = last.day - (last.weekday() - weekday) % 7 + 7 * (n + 1)
+    try:
+        return date(year, month, day) if day >= 1 else None
+    except ValueError:
+        return None
+
+
+def occurrences(ev, window_end):
+    """Yield start datetimes of an event, in order, up to window_end."""
+    start = ev["start"]
+    rule = ev["rrule"]
+    if not rule:
+        yield start
+        return
+
+    freq = rule.get("FREQ", "").upper()
+    interval = max(1, int(rule.get("INTERVAL", "1") or 1))
+    count = int(rule["COUNT"]) if rule.get("COUNT") else None
+    until = None
+    if rule.get("UNTIL"):
+        try:
+            until = parse_when(rule["UNTIL"], {}, start.tzinfo)[0]
+            if len(rule["UNTIL"].strip()) == 8:
+                until += timedelta(days=1)
+        except ValueError:
+            until = None
+    bydays = [b for b in rule.get("BYDAY", "").upper().split(",") if b]
+    wkst = WEEKDAYS.index(rule.get("WKST", "MO").upper()) if rule.get(
+        "WKST", "MO").upper() in WEEKDAYS else 0
+
+    def at(d):
+        return start.replace(year=d.year, month=d.month, day=d.day)
+
+    def candidates():
+        base = start.date()
+        if freq == "DAILY":
+            for i in range(0, 4000):
+                yield at(base + timedelta(days=i * interval))
+        elif freq == "WEEKLY":
+            days = sorted({WEEKDAYS.index(b[-2:]) for b in bydays if b[-2:] in WEEKDAYS}) \
+                or [base.weekday()]
+            week0 = base - timedelta(days=(base.weekday() - wkst) % 7)
+            for i in range(0, 1500):
+                week = week0 + timedelta(weeks=i * interval)
+                for d in sorted(week + timedelta(days=(wd - wkst) % 7) for wd in days):
+                    if d >= base:
+                        yield at(d)
+        elif freq == "MONTHLY":
+            for i in range(0, 600):
+                y, m = add_months(date(base.year, base.month, 1), i * interval)
+                dates = []
+                if bydays:
+                    for b in bydays:
+                        mt = re.fullmatch(r"([+-]?\d+)?([A-Z]{2})", b)
+                        if not mt or mt.group(2) not in WEEKDAYS:
+                            continue
+                        wd = WEEKDAYS.index(mt.group(2))
+                        if mt.group(1):
+                            d = nth_weekday(y, m, wd, int(mt.group(1)))
+                            if d:
+                                dates.append(d)
+                        else:
+                            for n in range(1, 6):
+                                d = nth_weekday(y, m, wd, n)
+                                if d and d.month == m:
+                                    dates.append(d)
+                else:
+                    md = rule.get("BYMONTHDAY")
+                    for dn in ([int(x) for x in md.split(",")] if md else [base.day]):
+                        try:
+                            dates.append(date(y, m, dn))
+                        except ValueError:
+                            pass
+                for d in sorted(set(dates)):
+                    if d >= base:
+                        yield at(d)
+        elif freq == "YEARLY":
+            for i in range(0, 100):
+                try:
+                    yield at(date(base.year + i * interval, base.month, base.day))
+                except ValueError:
+                    continue
+
+    made = 0
+    for occ in candidates():
+        if occ > window_end or (until and occ > until):
+            return
+        if count is not None and made >= count:
+            return
+        made += 1
+        yield occ
+
+
+# ------------------------------------------------------------ building the week
+
+def short_place(location):
+    return location.split(",")[0].strip() if location else ""
+
+
+def first_line(text):
+    for line in text.split("\n"):
+        line = re.sub(r"<[^>]+>", "", line).strip()
+        if line:
+            return line
+    return ""
+
+
+def build_week(text, cfg, now=None):
+    tz = ZoneInfo(cfg["timezone"])
+    now = now or datetime.now(tz)
+    today = now.date()
+    window_end = datetime.combine(
+        today + timedelta(days=int(cfg["days_ahead"])), datetime.max.time(), tz)
+
+    events = parse_events(text, tz)
+    # A changed single visit of a repeating appointment replaces the original.
+    overrides = {(e["uid"], e["recurrence_id"].astimezone(timezone.utc))
+                 for e in events if e["recurrence_id"] is not None}
+
+    found = []
+    for ev in events:
+        if ev["status"] == "CANCELLED":
+            continue
+        skip = {x.astimezone(timezone.utc) for x in ev["exdates"]}
+        for occ in occurrences(ev, window_end):
+            utc = occ.astimezone(timezone.utc)
+            if utc in skip:
+                continue
+            if ev["recurrence_id"] is None and (ev["uid"], utc) in overrides:
+                continue
+            local = occ if ev["all_day"] else occ.astimezone(tz)
+            if local.date() < today or local > window_end:
+                continue
+            # Keep a timed visit on screen until an hour after it starts.
+            if not ev["all_day"] and local < now - timedelta(hours=1):
+                continue
+            found.append((local, ev))
+
+    found.sort(key=lambda p: (p[0].date(), not p[1]["all_day"], p[0]))
+    out = []
+    for local, ev in found[: int(cfg["max_events"])]:
+        d = local.date()
+        if d == today:
+            day_label = "TODAY"
+        elif d == today + timedelta(days=1):
+            day_label = "Tomorrow"
+        else:
+            day_label = local.strftime("%A")
+        time_label = "All day" if ev["all_day"] else \
+            local.strftime("%I:%M %p").lstrip("0")
+        place = short_place(ev["location"])
+        note = first_line(ev["description"])
+        detail = " ".join(x for x in [f"At {place}." if place else "", note] if x)
+        out.append({
+            "day_label": day_label,
+            "date_label": local.strftime("%B ") + str(d.day),
+            "time_label": time_label,
+            "title": ev["summary"] or "Appointment",
+            "detail": detail,
+            "is_today": d == today,
+        })
+    return out
+
+
+def demo_ics(tz_name):
+    """Sample appointments, used until a calendar address is set."""
+    today = datetime.now(ZoneInfo(tz_name)).date()
+
+    def ev(uid, days, hhmm, title, loc, desc):
+        d = (today + timedelta(days=days)).strftime("%Y%m%d")
+        return (f"BEGIN:VEVENT\nUID:{uid}\nDTSTART;TZID={tz_name}:{d}T{hhmm}00\n"
+                f"SUMMARY:{title}\nLOCATION:{loc}\nDESCRIPTION:{desc}\nEND:VEVENT\n")
+
+    return ("BEGIN:VCALENDAR\n"
+            + ev("d1", 0, "2359", "Sample: Hair wash and style", "Sample Salon",
+                 "A family member will drive you.")
+            + ev("d2", 2, "1030", "Sample: Doctor visit", "Sample Clinic",
+                 "A family member will drive you.")
+            + ev("d3", 4, "1300", "Sample: Hair color", "Sample Salon",
+                 "A family member will drive you.")
+            + "END:VCALENDAR\n")
+
+
+# ------------------------------------------------------------------- fetching
+
+class Calendar:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self.text = None
+        self.last_ok = None
+        self.error = ""
+        if CACHE_PATH.exists():
+            self.text = CACHE_PATH.read_text(encoding="utf-8", errors="replace")
+
+    def url(self):
+        return (self.cfg.get("ics_url", "").strip()
+                or assistant.load_secrets().get("ics_url", "").strip())
+
+    def refresh(self):
+        url = self.url()
+        if not url:
+            return
+        if url.startswith("webcal://"):
+            url = "https://" + url[len("webcal://"):]
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "calendar-display"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            if "BEGIN:VCALENDAR" not in text:
+                raise ValueError("That address did not return a calendar.")
+            with self.lock:
+                self.text, self.last_ok, self.error = text, time.time(), ""
+            CACHE_PATH.write_text(text, encoding="utf-8")
+        except Exception as exc:  # keep showing the last good copy
+            with self.lock:
+                self.error = str(exc)
+            print("Calendar refresh failed:", exc, file=sys.stderr)
+
+    def loop(self):
+        while True:
+            self.refresh()
+            time.sleep(max(1, int(self.cfg["refresh_minutes"])) * 60)
+
+    def state(self):
+        demo = not self.url()
+        with self.lock:
+            text, error = self.text, self.error
+        if demo:
+            text = demo_ics(self.cfg["timezone"])
+        events = build_week(text, self.cfg) if text else []
+        return {"events": events, "demo": demo,
+                "have_calendar": bool(text), "error": error}
+
+    def upcoming(self, days=30, limit=25):
+        """Appointments for Claude to answer from, as plain sentences."""
+        if not self.url():
+            return None
+        with self.lock:
+            text = self.text
+        if not text:
+            return []
+        cfg = dict(self.cfg, days_ahead=days, max_events=limit)
+        out = []
+        for e in build_week(text, cfg):
+            day = {"TODAY": "Today", "Tomorrow": "Tomorrow"}.get(e["day_label"], e["day_label"])
+            when = f"{day}, {e['date_label']}" + ("" if e["time_label"] == "All day" else f" at {e['time_label']}")
+            out.append(f"{when}: {e['title']}." + (f" {e['detail']}" if e["detail"] else ""))
+        return out
+
+    def status(self):
+        if not self.url():
+            return "Not connected yet. Sample appointments are shown on the calendar screen."
+        with self.lock:
+            last_ok, error = self.last_ok, self.error
+        if error and not last_ok:
+            return "Could not read the calendar: " + error
+        when = time.strftime("%I:%M %p", time.localtime(last_ok)).lstrip("0") if last_ok else "not yet"
+        n = len(self.upcoming() or [])
+        msg = f"Connected. Last read at {when}. {n} appointment(s) in the next 30 days."  # setup preview only
+        if error:
+            msg += " The last check failed, so it is using the last good copy: " + error
+        return msg
+
+
+MUSIC_DIR = HERE / "music"
+
+
+def youtube_id(link):
+    m = re.search(r"(?:v=|youtu\.be/|/embed/|/shorts/)([A-Za-z0-9_-]{11})", link or "")
+    return m.group(1) if m else None
+
+
+def pick_song(answer):
+    """Finds <play song="3"/> or <play song="2,13,14"/> and returns the song to play."""
+    m = re.search(r'<play\s+song="([^"]+)"\s*/?>', answer or "")
+    if not m:
+        return None
+    songs = assistant.music_list()
+    nums = [int(x) for x in re.findall(r"\d+", m.group(1)) if 1 <= int(x) <= len(songs)]
+    if not nums:
+        return None
+    import random
+    title, artist, _, link = songs[random.choice(nums) - 1]
+    yt = youtube_id(link)
+    if yt:
+        return {"title": title, "artist": artist, "youtube": yt}
+    name = Path(link).name
+    if (MUSIC_DIR / name).is_file():
+        return {"title": title, "artist": artist, "file": "/music/" + urllib.parse.quote(name)}
+    return {"title": title, "artist": artist, "problem": f'"{link}" is not a YouTube link, and no file '
+            f'with that name is in the music folder.'}
+
+
+class Handler(BaseHTTPRequestHandler):
+    calendar = None
+
+    def send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/", "/ask", "/ask.html"):
+            self.send(200, (HERE / "ask.html").read_bytes(), "text/html; charset=utf-8")
+        elif path in ("/calendar", "/index.html"):
+            self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/setup":
+            self.send(200, setup_page("", self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/notes":
+            self.send(200, notes_page().encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/api/speak":
+            text = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("text", [""])[0]
+            try:
+                resp = assistant.speak_stream(text, self.cfg)
+            except Exception as e:
+                print("Error on /api/speak :", e)
+                return self.send_json(500, {"error": str(e)})
+            self.send_response(200)
+            self.send_header("Content-Type", resp.headers.get("Content-Type", "audio/mpeg"))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                while True:
+                    chunk = resp.read(4096)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                resp.close()
+        elif path == "/api/config":
+            keys = ["wake_threshold", "wake_confirm_threshold", "rotate_seconds", "fade_seconds",
+                    "pause_rotation_after_use_seconds", "calendar_hold_seconds"]
+            vals = {k: self.cfg.get(k, DEFAULTS.get(k, 0.5)) for k in keys}
+            saved = assistant.load_secrets().get("wake_threshold", "")
+            if saved:
+                vals["wake_threshold"] = float(saved)
+            body = json.dumps({"name": assistant.PROFILE["name"],
+                               "family_and": assistant.family_and(),
+                               "staff": assistant.PROFILE["staff"],
+                               "name_fixes": assistant.PROFILE["name_fixes"],
+                               "say_like": assistant.PROFILE["say_like"], **vals}).encode("utf-8")
+            self.send(200, body, "application/json")
+        elif path in ("/voice-test", "/voice-test.html"):
+            self.send(200, (HERE / "voice-test.html").read_bytes(), "text/html; charset=utf-8")
+        elif path in ("/wake-test", "/wake-test.html"):
+            self.send(200, (HERE / "wake-test.html").read_bytes(), "text/html; charset=utf-8")
+        elif path.startswith("/models/") and path.endswith(".onnx") and "/" not in path[8:] and ".." not in path:
+            f = HERE / "models" / path[8:]
+            if f.is_file():
+                self.send(200, f.read_bytes(), "application/octet-stream")
+            else:
+                self.send(404, b"Not found", "text/plain")
+        elif path == "/manifest.json":
+            m = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
+            m["name"], m["short_name"] = f"{assistant.PROFILE['name']}'s display", assistant.PROFILE["name"]
+            self.send(200, json.dumps(m).encode("utf-8"), "application/manifest+json")
+        elif path in ("/icon-192.png", "/icon-512.png"):
+            self.send(200, (HERE / path[1:]).read_bytes(), "image/png")
+        elif path == "/sw.js":
+            # A minimal service worker so Chrome offers "Install app".
+            self.send(200, b"self.addEventListener('fetch', () => {});", "text/javascript")
+        elif path.startswith("/music/"):
+            name = urllib.parse.unquote(path[7:])
+            f = MUSIC_DIR / name
+            if "/" not in name and ".." not in name and f.is_file():
+                ctype = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+                         ".wav": "audio/wav"}.get(f.suffix.lower(), "application/octet-stream")
+                self.send(200, f.read_bytes(), ctype)
+            else:
+                self.send(404, b"Not found", "text/plain")
+        elif path == "/api/state":
+            body = json.dumps(self.calendar.state()).encode("utf-8")
+            self.send(200, body, "application/json")
+        else:
+            self.send(404, b"Not found", "text/plain")
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def send_json(self, code, obj):
+        self.send(code, json.dumps(obj).encode("utf-8"), "application/json")
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        try:
+            if path == "/setup":
+                form = urllib.parse.parse_qs(self.body().decode("utf-8"))
+                assistant.save_secrets({
+                    "deepgram_key": form.get("deepgram_key", [""])[0],
+                    "anthropic_key": form.get("anthropic_key", [""])[0],
+                    "ics_url": form.get("ics_url", [""])[0],
+                    "ntfy_topic": form.get("ntfy_topic", [""])[0],
+                    "sheet_url": form.get("sheet_url", [""])[0],
+                    "wake_threshold": wake_value(form.get("wake_threshold", [""])[0]),
+                })
+                if form.get("sheet_url", [""])[0].strip():
+                    self.sheet.refresh()           # check the new sheet right away
+                if form.get("ics_url", [""])[0].strip():
+                    self.calendar.refresh()        # check the new address right away
+                self.send(200, setup_page("Saved.", self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/setup/test-notify":
+                ok = assistant.notify_phones("test", f"If you can read this, phone notifications from {assistant.PROFILE['name']}'s display work.")
+                msg = "Test notification sent. Check your phone." if ok else \
+                    "Could not send. Save a channel name first, and check the tablet's internet."
+                self.send(200, setup_page(msg, self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/transcribe":
+                text = assistant.transcribe(self.body(), self.cfg)
+                self.send_json(200, {"text": text})
+            elif path == "/api/ask":
+                req = json.loads(self.body() or b"{}")
+                days = int(self.cfg.get("calendar_days_for_answers", 120))
+                answer = assistant.ask(req.get("history", []), self.cfg,
+                                       self.calendar.upcoming(days=days, limit=40), req.get("playing", ""))
+                song = pick_song(answer)
+                if song and song.get("problem"):
+                    assistant.add_note("song problem", f'{song["title"]}: {song["problem"]}',
+                                       datetime.now(ZoneInfo(self.cfg["timezone"])))
+                self.send_json(200, {"answer": answer, "song": song})
+            elif path == "/api/song-problem":
+                info = json.loads(self.body() or b"{}")
+                assistant.add_note("song problem", f'{info.get("title", "A song")} would not play on the '
+                                   f'tablet ({info.get("why", "unknown reason")}). Try a different link '
+                                   f'on the Music tab.', datetime.now(ZoneInfo(self.cfg["timezone"])))
+                self.send_json(200, {"ok": True})
+            elif path == "/api/speak":
+                text = json.loads(self.body() or b"{}").get("text", "")
+                audio, ctype = assistant.speak(text, self.cfg)
+                self.send(200, audio, ctype)
+            else:
+                self.send(404, b"Not found", "text/plain")
+        except Exception as e:  # report problems to the page instead of crashing
+            print("Error on", path, ":", e)
+            self.send_json(500, {"error": str(e)})
+
+    def log_message(self, *args):
+        pass
+
+
+PAGE_STYLE = """<style>
+body{font-family:system-ui,sans-serif;background:#faf7f2;color:#1d1d1d;margin:0;padding:4vh 5vw;font-size:2.6vh}
+h1{font-size:4vh} label{display:block;margin-top:3vh;font-weight:700}
+input{width:100%;font-size:2.6vh;padding:1.2vh;border-radius:1vh;border:1px solid #bbb;box-sizing:border-box}
+button{margin-top:3vh;font-size:3vh;padding:1.5vh 5vw;border:none;border-radius:1.5vh;background:#1f5f8b;color:#fff}
+.ok{color:#1b7a3a;font-weight:700} table{border-collapse:collapse;width:100%} td{padding:1vh;border-bottom:1px solid #ddd;vertical-align:top}
+a{color:#1f5f8b}
+</style>"""
+
+
+def wake_value(v):
+    """A sensitivity from the setup page, kept between 0.1 and 0.9."""
+    try:
+        return str(min(0.9, max(0.1, round(float(v), 2)))) if v.strip() else ""
+    except ValueError:
+        return ""
+
+
+def setup_page(message="", calendar=None, answer_sheet=None):
+    st = assistant.secrets_status()
+    msg = f'<p class="ok">{html.escape(message)}</p>' if message else ""
+    cal_status = html.escape(calendar.status()) if calendar else ""
+    sheet_status = html.escape(answer_sheet.status()) if answer_sheet else ""
+    preview = ""
+    if calendar and calendar.url():
+        items = calendar.upcoming() or []
+        preview = "<ul>" + "".join(f"<li>{html.escape(x)}</li>" for x in items[:8]) + "</ul>" if items else ""
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Setup</title>{PAGE_STYLE}</head><body>
+<h1>Display setup</h1>{msg}
+<p>Paste each key once. It is saved on this tablet only. Leave a box empty to keep the key already saved.</p>
+<form method="post" action="/setup" autocomplete="off">
+<label>Deepgram API key ({st['deepgram']})</label><input name="deepgram_key" type="password">
+<label>Claude API key ({st['anthropic']})</label><input name="anthropic_key" type="password">
+<label>Google Calendar secret address in iCal format ({st['calendar']})</label><input name="ics_url" type="password">
+<label>Answer sheet link, from Google Sheets ({"saved" if assistant.load_secrets().get("sheet_url") else "not set"})</label><input name="sheet_url" type="password">
+<label>Phone notification channel (ntfy)</label>
+<input name="ntfy_topic" type="text" value="{html.escape(st['ntfy_topic'] or assistant.suggested_topic())}">
+<p style="font-size:2.2vh">{"Saved." if st['ntfy_topic'] else "Not saved yet. A random name is filled in for you; tap Save to keep it."}
+Subscribe to this exact name in the ntfy app on each family member's phone.</p>
+<label>Wake word sensitivity (now {html.escape(str(assistant.load_secrets().get("wake_threshold") or "0.5"))})</label>
+<input name="wake_threshold" type="text" inputmode="decimal" placeholder="0.5">
+<p style="font-size:2.2vh">Lower wakes more easily, like 0.35. Higher wakes less often, like 0.6. Open the display
+with <b>localhost:8080/?debug=1</b> to see how each "Hey Claude" scores. Reload the display after saving.</p>
+<button type="submit">Save</button></form>
+<form method="post" action="/setup/test-notify"><button type="submit">Send a test notification</button></form>
+<h1 style="margin-top:5vh">Answer sheet</h1><p>{sheet_status}</p>
+<h1 style="margin-top:5vh">Calendar</h1><p>{cal_status}</p>{preview}
+<p style="margin-top:5vh"><a href="/">Go to the display</a> &nbsp; <a href="/notes">Notes for the family</a></p>
+</body></html>"""
+
+
+def notes_page():
+    rows = []
+    for n in assistant.read_notes():
+        kind = n.get("kind", "")
+        label = "She asked" if kind == "question" else kind.capitalize()
+        rows.append(f"<tr><td>{html.escape(n.get('time','').replace('T',' '))}</td>"
+                    f"<td><b>{html.escape(label)}</b></td><td>{html.escape(n.get('note',''))}</td></tr>")
+    table = "".join(rows) or "<tr><td>Nothing yet.</td></tr>"
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Notes</title>{PAGE_STYLE}</head><body>
+<h1>Notes for the family</h1>
+<p>Every question she asked, newest first, plus anything Claude flagged for you: questions with no answer on file, things she is out of, and health concerns.</p>
+<table>{table}</table><p><a href="/">Back to the display</a></p></body></html>"""
+
+
+def main():
+    cfg = load_config()
+    assistant.configure(cfg)
+    cal = Calendar(cfg)
+    Handler.calendar = cal
+    Handler.cfg = cfg
+    answer_sheet = sheet.Sheet(lambda: assistant.load_secrets().get("sheet_url", ""))
+    assistant.SHEET = answer_sheet
+    Handler.sheet = answer_sheet
+    threading.Thread(target=answer_sheet.loop, daemon=True).start()
+    threading.Thread(target=cal.loop, daemon=True).start()
+    port = int(cfg["port"])
+    print(f"Display running at http://localhost:{port}  (setup: /setup, notes: /notes)")
+    if cal.url():
+        print("Calendar connected (address saved at /setup).")
+    else:
+        print("No calendar address set yet, so sample appointments are shown.")
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

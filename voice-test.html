@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hey Claude listening test</title>
+<style>
+  body { margin: 0; font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+         background: #faf7f2; color: #1d1d1d; }
+  main { padding: 3vh 4vw; }
+  h1 { font-size: 4vh; margin: 0 0 2vh; }
+  button { font-size: 3.5vh; padding: 1.5vh 4vw; border-radius: 1.5vh;
+           border: none; background: #1f5f8b; color: #fff; }
+  #status { font-size: 3vh; margin: 2vh 0; }
+  #heard { font-size: 4vh; min-height: 6vh; padding: 2vh; background: #fff;
+           border-radius: 1.5vh; }
+  #wake { font-size: 6vh; font-weight: 700; color: #1b7a3a; min-height: 8vh;
+          margin-top: 2vh; }
+  .stats { display: flex; gap: 4vw; font-size: 2.6vh; margin-top: 2vh; }
+  #log { font-size: 2.2vh; margin-top: 2vh; max-height: 30vh; overflow: auto;
+         background: #fff; padding: 1vh 2vh; border-radius: 1.5vh; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hey Claude listening test</h1>
+  <button id="go">Start listening</button>
+  <div id="status">Not listening yet. Tap Start and allow the microphone.</div>
+  <div id="heard">&nbsp;</div>
+  <div id="wake"></div>
+  <div class="stats">
+    <div>Listening for: <b id="uptime">0 min</b></div>
+    <div>Restarts: <b id="restarts">0</b></div>
+    <div>"Hey Claude" heard: <b id="hits">0</b></div>
+    <div>Errors: <b id="errors">0</b></div>
+  </div>
+  <div id="log"></div>
+</main>
+<script>
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const $ = id => document.getElementById(id);
+// Speech engines often mishear "Claude", so accept close spellings.
+const WAKE = /\b(hey|hi|a|okay|ok)[ ,]+(claude|cloud|clawed|clod|claud|clyde|clough)\b/i;
+let rec, started = 0, restarts = 0, hits = 0, errors = 0, wanted = false;
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  $("log").insertAdjacentHTML("afterbegin", `<div>${t}  ${msg}</div>`);
+}
+
+async function keepAwake() {
+  try { await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") keepAwake();
+});
+
+function startRec() {
+  rec = new SR();
+  rec.lang = "en-US";
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onstart = () => { $("status").textContent = "Listening. Say \"Hey Claude, what day is it?\""; };
+  rec.onresult = e => {
+    let text = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) text += e.results[i][0].transcript;
+    $("heard").textContent = text || " ";
+    const last = e.results[e.results.length - 1];
+    if (last.isFinal) {
+      if (WAKE.test(text)) {
+        hits++; $("hits").textContent = hits;
+        const question = text.replace(WAKE, "").replace(/^[ ,]+/, "");
+        $("wake").textContent = "Heard Hey Claude" + (question ? ": " + question : "");
+        log("WAKE: " + text);
+      } else {
+        log("heard: " + text);
+      }
+    }
+  };
+  rec.onerror = e => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    errors++; $("errors").textContent = errors;
+    log("error: " + e.error);
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      wanted = false;
+      $("status").textContent = "Microphone blocked. Allow it in Chrome's site settings and reload.";
+    }
+  };
+  rec.onend = () => {
+    if (!wanted) return;
+    restarts++; $("restarts").textContent = restarts;
+    setTimeout(() => { try { startRec(); } catch (e) { log("restart failed: " + e.message); } }, 250);
+  };
+  rec.start();
+}
+
+$("go").onclick = () => {
+  if (!SR) { $("status").textContent = "This browser has no speech recognition. Use Chrome."; return; }
+  if (wanted) return;
+  wanted = true; started = Date.now();
+  $("go").textContent = "Listening";
+  keepAwake();
+  startRec();
+  setInterval(() => {
+    $("uptime").textContent = Math.floor((Date.now() - started) / 60000) + " min";
+  }, 10000);
+};
+</script>
+</body>
+</html>
