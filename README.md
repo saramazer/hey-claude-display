@@ -6,9 +6,9 @@ USB button) and asks a question, like "When is my hair appointment?" or
 "Where is my watch charger?" The answer is spoken in a natural voice and
 shown in very large type.
 
-![The display on the kitchen counter](photos/display-counter.jpg)
+![The display on the kitchen counter](photos/display-counter.jpeg)
 
-![The calendar screen](photos/calendar-screen.jpg)
+![The calendar screen](photos/calendar-screen.jpeg)
 
 Answers come only from what the family writes in a Google Sheet and from a
 Google Calendar. When the display doesn't know something, it says it will ask
