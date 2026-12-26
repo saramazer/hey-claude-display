@@ -1,5 +1,32 @@
 # Changelog
 
+## December 26, 2026 (later update)
+
+### Added
+- **Local weather** from Open-Meteo, with no key or account. Off until you set
+  `weather_latitude` and `weather_longitude` in `config.json`.
+- **Patience with pauses.** At a pause, the display checks whether the question
+  sounds finished. Unfinished ones get about 3 seconds, finished ones about 1.
+  Adjust with `patience_seconds` and `answer_after_seconds`.
+- **Pause checks** column in the daily audio counts on the notes page.
+
+### Changed
+- **Soft wake-ups keep recording** while they are being checked, so the person
+  can go straight on with their question and nothing is lost.
+- "Hey" plus one word, or a word that sounds like "Claude", now passes the
+  soft wake check.
+- Learned voices are also compared just after the person stops talking, which
+  matches how they were recorded.
+- Slow-changing facts, like who the president is, are answered directly.
+- `?debug=1` keeps the last five messages on screen.
+
+### Fixed
+- **Two unanswered questions in a row:** the spoken answer could be about the
+  first question. It is now always about the latest one, and text written
+  before and after a family notification is combined into one answer.
+- Saying "stop" when no music is playing no longer gets a reply about music.
+- Backspace and typing work in the name box on the "learn a voice" screen.
+- Spelling fixes also match words split by periods or dashes.
 ## December 26, 2026
 
 ### Added

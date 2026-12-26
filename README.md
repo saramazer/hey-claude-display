@@ -26,6 +26,9 @@ product and is not affiliated with or endorsed by Anthropic.
   something is missing, or when there may be a health concern.
 - **Plays the person's favorite songs** from a Music tab in the sheet.
 - **Understands follow-up questions** without the wake word for a few seconds.
+- **Waits through pauses:** if a question sounds unfinished ("When is my..."), it
+  gives the person more time before answering.
+- **Tells the local weather** (optional, no key needed).
 - **Designed for dementia:** short, warm answers; no "you already asked";
   numbers read one digit at a time; high-contrast screens.
 
@@ -106,6 +109,9 @@ Everything personal lives in `config.json`, not in the code:
 | `wake_word` | `true` to wake on "Hey Claude"; `false` for button only, so no audio is sent unless the button is pressed |
 | `show_sending_indicator` | Shows a small "Sending" light in the corner whenever audio is recorded and sent |
 | `wake_confirm_threshold` | The soft wake level (default 0.15). Lower catches more attempts but sends more short clips |
+| `answer_after_seconds` | How long to wait after a question that sounds finished (default 1) |
+| `patience_seconds` | How long to wait after one that sounds unfinished (default 3). Raise it if the person needs more time |
+| `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
 Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
 `calendar_hold_seconds`) and wake word levels (`wake_threshold`,
@@ -152,16 +158,21 @@ many people as you like. Learned voices are saved only on the tablet, in
 
 - **While waiting:** nothing. The wake word runs on the tablet itself.
 - **When it thinks it heard "Hey Claude"** (or a learned voice), or when the button is pressed:
-  about one second before that moment plus what follows, until about a second of silence
-  (10 seconds at most), is sent to **Deepgram** to be turned into text.
+  about one second before that moment plus what follows, until about one to three seconds of
+  silence (20 seconds at most), is sent to **Deepgram** to be turned into text.
+- **Pause checks:** when the person pauses, the question so far is sent to **Deepgram** to tell
+  whether they have finished. If they keep talking, the longer recording is sent again.
 - **Soft wakes:** a weaker match is sent too, but only to check it. If Deepgram doesn't hear
-  "Claude" in it, the recording goes no further: it is not sent to Claude, not saved, and
+  "Claude" or something close to it (like "Hey" and one other word), the recording goes no
+  further: it is not sent to Claude, not saved, and
   nobody is notified. Lowering `wake_confirm_threshold` catches more real attempts but
   sends more of these short checks.
 - **The question's text** (not the audio) goes to **Claude** for an answer, together with the
   family's sheet and the next few months of the calendar.
 - **The answer's text** goes to **Deepgram** to be spoken aloud.
 - **Notifications** go through **ntfy** to the family's phones.
+- **Weather (only if you turn it on):** the latitude and longitude in `config.json`, rounded to
+  two decimals, go to **Open-Meteo**. Nothing about the person or the question is sent.
 
 **See it happen:** with `show_sending_indicator` on, a small "Sending" light shows in the
 corner whenever audio is being recorded or sent. The notes page (localhost:8080/notes)

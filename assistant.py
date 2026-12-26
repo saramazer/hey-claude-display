@@ -13,6 +13,8 @@ import re
 import secrets as _random
 import threading
 import time
+
+import weather
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -216,6 +218,9 @@ def system_prompt(cfg, now, calendar=None):
 Assume {name} is the one speaking.
 
 How to answer:
+- Always answer her most recent question, and only that one. Earlier turns in the conversation are \
+only context, to help you understand what she means now. Never answer or bring up an earlier \
+question again unless her latest question asks about it.
 - Your answer is spoken aloud and shown in large type. Use one to three short, warm, plain sentences. \
 No lists, no headings, no symbols, no emoji.
 - Talk to {name} the way you would talk to any adult. Don't use her name in your answers; at most \
@@ -227,8 +232,12 @@ wording and facts. Never add or guess facts about her life that are not here.
 - General questions that are not about her own life, like "What is AI?", "Who was the first \
 president?", "How many ounces are in a cup?" or "What does a giraffe eat?", you may answer from your \
 own general knowledge, in one to three short, simple sentences. Don't notify the family for these. \
-You have no internet, so for today's weather, news, sports scores or anything that changes day to \
-day, say kindly that you can't look that up, and suggest she ask the staff or turn on the TV. \
+Facts that change only every few years, like who the current president or vice president is, \
+you may answer plainly from what you know. For the weather, use the local forecast given with the \
+time below, if there is one, in plain words (for example "It's cold today, about 35 degrees, so \
+you'll want your coat."). You have no internet, so for news, sports scores or anything else that \
+changes day to day, or the weather when no forecast is given, say kindly that you can't look that \
+up, and suggest she ask the staff or turn on the TV. \
 Never give medical, legal or money advice, even as general knowledge; those go to {fam_or} or \
 the staff as the family's rules say.
 - Use today's date and time to fill in things like the next Senior Center day, whether the cafeteria \
@@ -248,11 +257,15 @@ with <done/> so the screen can go back to the start.
 notify_family tool with her question.
 - Every time your reply tells her you will ask, tell, or let {fam_or} know anything, you must \
 call notify_family in that same reply. No exceptions, even for a repeated question.
+- Anything you write before calling notify_family is kept and spoken, together with what you write \
+after it. After the call, don't say again, even in other words, that you aren't sure or that \
+{fam_or} will be asked or told. If you had already answered, finish with only a short, kind closing, \
+like "They'll help you with that." Don't add new suggestions or guesses.
 - Things {staff} handle (medicine times, showers, laundry, housekeeping, meals, rides) \
 are answered from the sheet. Only bring in {fam_or} when the family's answers or \
 rules say to, or when there is no answer on file.
 - Write room numbers, codes and phone numbers as plain digits inside <digits> tags, like \
-<digits>3122</digits> or <digits>555-201-4639</digits>. The screen shows them as written and the voice \
+<digits>1204</digits> or <digits>555-201-4639</digits>. The screen shows them as written and the voice \
 reads them one digit at a time. Do not use the tags for times, dates or years.
 
 Music and screens. The display can play the family's songs and switch screens. Do these by adding a \
@@ -268,7 +281,9 @@ yet and offer one close song from the list by name, like one by the same singer 
 Call notify_family with kind "song request" naming the song she asked for. If she says yes to your \
 offer, play it. Never claim to play a song that is not on the list.
 - To stop the music (stop, turn it off, that's enough, quiet), say "Okay, I've stopped the music." \
-and add <stop/>.
+and add <stop/>, but only when music is playing right now (it says so with the time below). If no \
+music is playing and she says stop, never mind or that's enough, she just wants you to stop \
+talking: answer only "Okay." and don't mention music.
 - To show her calendar screen, add <screen name="calendar"/>. To go back to the main screen, add \
 <screen name="home"/>. See the family's rules for when she asks for these.
 
@@ -405,6 +420,29 @@ def read_notes(limit=200):
     return out
 
 
+CONTROL_TAG = re.compile(r"<(play|stop|screen|done)\b[^>]*>")
+# A new sentence starts after . ! or ? and a space, but not after "Dr." and the like.
+SENTENCE_END = re.compile(r"(?<=[.!?])(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bSt\.)\s+(?=[A-Z\"'\u201c<])")
+
+
+def combine_replies(parts):
+    """Joins what Claude wrote before and after a tool call into one answer.
+    A sentence already said in an earlier part is left out. Control tags like
+    <done/> go at the end, one of each kind (the latest one wins)."""
+    tags, seen, out = {}, set(), []
+    for part in parts:
+        for m in CONTROL_TAG.finditer(part):
+            tags[m.group(1)] = m.group(0)
+        said = set()
+        for sentence in SENTENCE_END.split(CONTROL_TAG.sub(" ", part).strip()):
+            key = " ".join(re.findall(r"\w+", re.sub(r"</?digits>", "", sentence).lower()))
+            if key and key not in seen:
+                out.append(sentence.strip())
+                said.add(key)
+        seen |= said
+    return " ".join(out + list(tags.values()))
+
+
 def ask(history, cfg, calendar=None, playing=""):
     """history: list of {"role": "user"|"assistant", "content": str}.
     playing: the song paused while she talks, if any."""
@@ -416,6 +454,7 @@ def ask(history, cfg, calendar=None, playing=""):
     question = messages[-1]["content"] if messages else ""
     add_note("question", question, now)
     notified = False
+    parts = []             # what Claude wrote in each round, before and after tool calls
     for _ in range(3):
         payload = {"model": cfg.get("claude_model", ASSISTANT_DEFAULTS["claude_model"]),
                    # Thinking counts toward max_tokens, so leave plenty of room.
@@ -431,7 +470,8 @@ def ask(history, cfg, calendar=None, playing=""):
                         + f", {now.year}, at " + now.strftime('%I:%M %p').lstrip('0') + "."
                         + (f" Music is playing right now: {playing}. It is paused while she talks, and it "
                            "starts again after your answer unless you add <stop/> or play another song."
-                           if playing else "")},
+                           if playing else "")
+                        + (" Local weather: " + wx if (wx := weather.weather_text(cfg)) else "")},
                    ],
                    "tools": [NOTIFY_TOOL],
                    "messages": messages}
@@ -440,7 +480,13 @@ def ask(history, cfg, calendar=None, playing=""):
         resp = json.loads(body)
         text = " ".join(b["text"] for b in resp.get("content", []) if b.get("type") == "text").strip()
         calls = [b for b in resp.get("content", []) if b.get("type") == "tool_use"]
+        if text:
+            parts.append(text)
         if resp.get("stop_reason") != "tool_use" or not calls:
+            if len(parts) > 1:
+                text = combine_replies(parts)
+            elif parts:
+                text = parts[0]
             if not text:
                 print("Claude gave no answer. stop_reason:", resp.get("stop_reason"),
                       "blocks:", [b.get("type") for b in resp.get("content", [])])
@@ -459,6 +505,7 @@ def ask(history, cfg, calendar=None, playing=""):
             inp = c.get("input", {})
             add_note(inp.get("kind", "note"), inp.get("note", ""), now)
             results.append({"type": "tool_result", "tool_use_id": c["id"],
-                            "content": f"Saved. {family_and()} will see it."})
+                            "content": "Saved. Now finish your reply to her latest question only, in one "
+                                       "short sentence. Don't mention earlier questions."})
         messages.append({"role": "user", "content": results})
-    return f"I'm not sure. I'll ask {family_or()}."
+    return combine_replies(parts) or f"I'm not sure. I'll ask {family_or()}."

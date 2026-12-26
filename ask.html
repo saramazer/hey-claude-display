@@ -77,7 +77,7 @@
   #start { background: var(--panel); align-items: center; text-align: center; z-index: 5; }
   #start .big { font-size: 12vh; font-weight: 700; }
   #start .sub { font-size: 4.5vh; margin-top: 3vh; color: var(--soft); }
-  #status { position: absolute; right: 2vw; bottom: 1.5vh; font-size: 2.2vh; color: #7f93ad; z-index: 6; }
+  #status { position: absolute; right: 2vw; bottom: 1.5vh; font-size: 2.2vh; color: #7f93ad; z-index: 6; white-space: pre-line; text-align: right; }
   /* Shows whenever sound is being recorded to send for speech-to-text. */
   #sending { position: absolute; top: 2vh; right: 2vw; z-index: 7; display: none; align-items: center; gap: .8vw;
              background: rgba(0,0,0,.35); color: #fff; border-radius: 3vh; padding: .8vh 1.4vw; font-size: 2.4vh; }
@@ -173,9 +173,27 @@ let THRESHOLD = 0.5;          // can be set as wake_threshold in config.json
 // first "Hey Claude" without letting the TV wake the display.
 let MAYBE_THRESHOLD = 0.15;
 const HEARD_WAKE = /\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b/i;
+// A lone "Hey" plus one word ("Hey, cloth.") also counts: the soft score already said
+// it sounded like the wake word, and a TV rarely says just that.
+const JUST_HEY = /^\W*(hey|hi|hay|a)\b[\s,.!?-]*(\w+[.!?]?)?\W*$/i;
+// "Hey Todd, when is my..." : "Hey" plus a short word that starts like "Claude", then the question.
+const HEY_LIKE = /^\W*(hey|hi|hay)\b[\s,.!?-]*[ckgtd][a-z']{1,6}\b[\s,.!?]*/i;
+const wakeHeard = t => HEARD_WAKE.test(t) || JUST_HEY.test((t || "").trim()) || HEY_LIKE.test(t || "");
 let WAKE_NAME = "Hey Claude";  // shown on screen; follows whichever model loads
 const PREROLL_CHUNKS = 13;        // ~1 s kept from before the wake word fires
-const END_SILENCE_MS = 1200;      // quiet this long ends a question
+let END_SILENCE_MS = 1000;        // quiet this long ends a finished-sounding question (answer_after_seconds)
+let PATIENCE_MS = 3000;           // quiet allowed after an unfinished one, "When is my..." (patience_seconds)
+const PEEK_MS = 550;              // at a pause this long, check whether the question sounds finished
+// Ends like these mean she is still in the middle of a thought.
+const UNFINISHED = /\b(the|a|an|my|your|his|her|our|their|this|that|these|those|to|of|for|with|and|or|but|so|because|if|is|are|was|were|am|be|been|at|in|on|about|from|into|by|when|what|where|who|whose|why|how|which|did|do|does|can|could|will|would|should|has|have|had|um|uh|umm|er|like|going|gonna|want|wanna|need|i|we|you|it's|i'm|there's|is it|then|than|some|any|next)\W*$/i;
+function soundsUnfinished(t) {
+  t = (t || "").replace(WAKE_TEXT, "").trim();
+  if (!t) return false;
+  if (/(\.\.\.|…|-|,)\s*$/.test(t)) return true;
+  return UNFINISHED.test(t.replace(/[.?!]+\s*$/, ""));
+}
+// Pause check state, for the question being recorded now.
+let peekFor = 0, peekBusy = false, peekVerdict = "", peekText = null;
 const WAIT_FOR_SPEECH_MS = 1800;  // nothing said after the wake word: ask "Yes?"
 const AFTER_PROMPT_MS = 7000;
 const FOLLOW_UP_MS = 9000;        // after an answer, listen this long without the wake word
@@ -192,15 +210,22 @@ let NAME = "Mom";
 let NAME_FIXES = {}, FAMILY_AND = "your family", STAFF = "the staff";
 let SHOW_SENDING = true, WAKE_ON = true;   // config.json: show_sending_indicator, wake_word
 const fixNames = t => Object.entries(NAME_FIXES).reduce(
-  // Phrases (with a space) match in any letter case, like "q sara sara".
-  (x, [from, to]) => x.replace(new RegExp("\\b" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[\\s,]+") + "\\b",
+  // Phrases (with a space) match in any letter case, like "q sara sara", and the words
+  // may be split by spaces, commas, periods or dashes ("Q. Sara", "Q-Sara").
+  (x, [from, to]) => x.replace(new RegExp("\\b" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[\\s,.\\-]+") + "\\b",
     from.includes(" ") ? "gi" : "g"), to), t);
 const $ = id => document.getElementById(id);
-const status = t => { $("status").textContent = t || ""; };
+// With ?debug=1 the corner keeps the last 5 messages, newest at the bottom.
+let statusLog = [];
+const status = t => {
+  if (!DEBUG) { $("status").textContent = t || ""; return; }
+  if (t) { statusLog.push(t); statusLog = statusLog.slice(-5); }
+  $("status").textContent = statusLog.join("\n");
+};
 const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-const STOP_WORDS = /^\W*(please\s+)?(stop|turn (it|that|the music|the song) off|turn off the (music|song)|that's enough|enough|quiet|be quiet|pause|no more music)\b/i;
+const STOP_WORDS = /^\W*((okay|ok|alright|all right|no|oh|hey|just|please|claude)[\s,.!]+)*(stop|never ?mind|shush|hush|turn (it|that|the music|the song) off|turn off the (music|song)|that's enough|enough|quiet|be quiet|pause|no more music)\b/i;
 let current = "start", lastSwitch = 0, lastUse = 0, holdCalUntil = 0;
 let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
 function show(view, slow) {
@@ -262,6 +287,9 @@ async function wakeScore(chunk) {
 // On while sound is being recorded to send (after a wake, soft wake or button
 // press, or once a follow-up starts) and while it is being sent.
 let uploading = false;
+// While a soft wake is being checked, the microphone keeps recording, so she can
+// go straight on with her question and nothing she says is lost.
+let checking = false, checkBuf = [], checkHeard = false, checkLastVoice = 0, promptRecording = false;
 setInterval(() => {
   const on = SHOW_SENDING && (uploading || (state === "capturing" && (mode !== "followup" || heardSpeech)));
   $("sending").classList.toggle("on", on);
@@ -310,6 +338,7 @@ async function loadVoices() {
 let state = "off", raw = new Float32Array(0), draining = false, warm = 0, cooldownUntil = 0;
 let preroll = [], question = [], qStart = 0, lastVoice = 0, heardSpeech = false;
 let mode = "wake", prompted = false, noise = 0.005, recent = [], burstPeak = 0;
+let voiceTail = 0, voicePeak = null, lastScore = 0;
 const DEBUG = new URLSearchParams(location.search).has("debug");
 
 // The microphone is restarted in place if it ever stops, without reloading
@@ -328,7 +357,7 @@ async function startMic() {
   const node = ctx.createScriptProcessor(4096, 1, 1);
   node.onaudioprocess = e => {
     lastAudio = Date.now();
-    if ((state === "busy" && !speaking) || state === "off" || state === "listening-paused") return;
+    if ((state === "busy" && !speaking && !checking) || state === "off" || state === "listening-paused") return;
     raw = cat(raw, e.inputBuffer.getChannelData(0));
     if (!draining) drain();
   };
@@ -365,10 +394,16 @@ const rms = c => { let s = 0; for (const v of c) s += v * v; return Math.sqrt(s 
 async function drain() {
   draining = true;
   try {
-    while (raw.length >= CHUNK && (state === "listening" || state === "capturing" || state === "enrolling" || (state === "busy" && speaking))) {
+    while (raw.length >= CHUNK && (state === "listening" || state === "capturing" || state === "enrolling" || (state === "busy" && (speaking || checking)))) {
       const chunk = raw.slice(0, CHUNK); raw = raw.slice(CHUNK);
       const level = rms(chunk);
+      if (state === "busy" && checking) {
+        checkBuf.push(chunk);
+        if (level > Math.max(0.012, noise * 2.5)) { checkHeard = true; checkLastVoice = Date.now(); }
+        continue;
+      }
       if (state === "busy") {
+        if (promptRecording) question.push(chunk);   // she may start talking over "Yes?"
         // While the display is talking, only a strong "Hey Claude" counts, so its own voice can't.
         preroll.push(chunk); if (preroll.length > PREROLL_CHUNKS) preroll.shift();
         if (!WAKE_ON) continue;
@@ -390,13 +425,26 @@ async function drain() {
         preroll.push(chunk); if (preroll.length > PREROLL_CHUNKS) preroll.shift();
         if (!WAKE_ON) continue;      // button only: the wake word is turned off
         const score = await wakeScore(chunk);
+        lastScore = score;
         const feat = voiceFeat();
         if (level < Math.max(0.01, noise * 2)) updateBg(feat);   // learn the room's usual sound from quiet moments
         if (warm > 0) { warm--; continue; }
-        if (VOICES.length && level > Math.max(0.008, noise * 2) && Date.now() > cooldownUntil) {
+        // A learned voice was recorded as the 1.28 s ending just after "Hey Claude", so it is
+        // compared while someone talks and for a moment after they stop, when the two line up best.
+        const loudNow = level > Math.max(0.008, noise * 2);
+        if (loudNow) voiceTail = 5;
+        if (VOICES.length && (loudNow || voiceTail > 0) && Date.now() > cooldownUntil) {
+          if (!loudNow) voiceTail--;
           const v = bestVoice(feat);
-          if (v && DEBUG && v.sim > v.need - 0.15) status(`voice ${v.name} ${v.sim.toFixed(2)} (needs ${v.need.toFixed(2)})`);
-          if (v && v.margin >= 0 && score < THRESHOLD) { beginCapture("maybe"); continue; }
+          if (v && (!voicePeak || v.sim > voicePeak.sim)) voicePeak = v;
+          if (v && v.margin >= 0 && score < THRESHOLD) {
+            if (DEBUG) status(`voice ${v.name} ${v.sim.toFixed(2)} (needs ${v.need.toFixed(2)}): matched`);
+            voicePeak = null; voiceTail = 0; beginCapture("maybe"); continue;
+          }
+          if (voiceTail === 0 && voicePeak) {
+            if (DEBUG && voicePeak.sim > voicePeak.need - 0.2) status(`voice ${voicePeak.name} best ${voicePeak.sim.toFixed(2)} (needs ${voicePeak.need.toFixed(2)})`);
+            voicePeak = null;
+          }
         }
         // With ?debug=1 the corner shows how strongly each "Hey Claude" scored,
         // to help pick the wake word sensitivity on the setup page.
@@ -414,7 +462,14 @@ async function drain() {
           if (!heardSpeech && mode === "followup") { $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen"); }
           lastVoice = now; heardSpeech = true;
         }
-        if (heardSpeech && now - lastVoice > END_SILENCE_MS) finishQuestion();
+        const quiet = now - lastVoice;
+        if (heardSpeech && quiet > PEEK_MS && peekFor !== lastVoice && !peekBusy) startPeek();
+        // Finished-sounding: answer after the short wait. Unfinished, or the check isn't back yet: wait longer.
+        const verdictHere = peekFor === lastVoice ? peekVerdict : "";
+        const need = verdictHere === "unfinished" ? PATIENCE_MS
+                   : verdictHere === "finished" || verdictHere === "unknown" ? END_SILENCE_MS
+                   : PATIENCE_MS;   // still checking
+        if (heardSpeech && quiet > need) finishQuestion();
         else if (!heardSpeech && mode === "wake" && !prompted && since > WAIT_FOR_SPEECH_MS) askYes();
         else if (!heardSpeech && mode === "maybe" && since > WAIT_FOR_SPEECH_MS) finishQuestion();  // check the recording for "Hey Claude"
         else if (!heardSpeech && mode === "followup" && since > FOLLOW_UP_MS) backToListening();
@@ -473,8 +528,40 @@ $("enSave").addEventListener("click", e => { e.stopPropagation(); enrollSave(); 
 $("enDone").addEventListener("click", e => { e.stopPropagation(); location.href = "/"; });
 $("enroll").addEventListener("click", e => e.stopPropagation());
 
+// Sends the question so far for a quick transcript, to see if she is mid-sentence.
+async function startPeek() {
+  const forVoice = lastVoice, chunks = question.slice();
+  peekFor = forVoice; peekBusy = true; peekVerdict = ""; peekText = null;
+  try {
+    const wasMaybe = mode === "maybe";
+    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": wasMaybe ? "maybe" : "peek" }, body: toWav(chunks), signal: withTimeout(4000) });
+    const d = await r.json();
+    if (wasMaybe && r.ok && state === "capturing" && mode === "maybe" && peekFor === forVoice) {
+      // For a soft wake, this check also settles whether it was "Hey Claude" at all.
+      if (!wakeHeard(d.text || "")) {
+        if (DEBUG) status(`not the wake word: "${(d.text || "").slice(0, 40)}"`);
+        question = []; backToListening(true); cooldownUntil = Date.now() + 1500; return;
+      }
+      mode = "wake";   // confirmed: carry on as a normal question
+      if (music) { musicStoppedForQuestion = true; stopMusic(true); }
+      $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen");
+    }
+    if (peekFor === forVoice) {
+      if (r.ok) peekText = d.text || "";
+      peekVerdict = !r.ok ? "unknown" : soundsUnfinished(d.text) ? "unfinished" : "finished";
+      if (DEBUG) status(`pause check: "${(d.text || "").slice(-30)}" ${peekVerdict}`);
+    }
+  } catch (e) { if (peekFor === forVoice) peekVerdict = "unknown"; }
+  finally { peekBusy = false; }
+}
+
 function beginCapture(how) {
-  if (DEBUG && (how === "wake" || how === "maybe")) status(`${how === "wake" ? "woke" : "maybe woke"}, score ${burstPeak.toFixed(2)}`);
+  peekFor = 0; peekVerdict = ""; peekText = null;
+  if (DEBUG && (how === "wake" || how === "maybe")) {
+    const vb = voicePeak ? ` · voice ${voicePeak.name} ${voicePeak.sim.toFixed(2)} so far` : "";
+    status(`${how === "wake" ? "woke" : "maybe woke"}, score ${Math.max(burstPeak, lastScore).toFixed(2)}${vb}`);
+  }
+  voicePeak = null; voiceTail = 0;
   burstPeak = 0;
   mode = how; prompted = false; holdCalUntil = 0;
   // Any new question ends the song (the family's choice), so it never starts again by itself.
@@ -495,6 +582,7 @@ function manualWake() {
   if (state === "listening") beginCapture("button");
 }
 document.addEventListener("keydown", e => {
+  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;   // typing a name on the voice screen
   e.preventDefault();
   if (state === "busy" && speaking) { interruptSpeech(); beginCapture("button"); return; }   // the button cuts an answer short
   manualWake();
@@ -509,9 +597,10 @@ document.addEventListener("click", () => {
 
 async function askYes() {
   prompted = true; state = "busy";
-  $("listenText").textContent = "Yes?";
-  await say("Yes?", true);
-  question = []; qStart = Date.now(); lastVoice = qStart; heardSpeech = false; raw = new Float32Array(0);
+  $("listenText").textContent = "Yes?"; $("heard").textContent = ""; show("listen");
+  question = []; promptRecording = true;
+  try { await say("Yes?", true); } finally { promptRecording = false; }
+  qStart = Date.now(); lastVoice = qStart; heardSpeech = false; raw = new Float32Array(0);
   state = "capturing";
 }
 
@@ -556,30 +645,49 @@ async function finishQuestion() {
   if (mode === "followup") followupsInRow++; else followupsInRow = 0;
   const t0 = performance.now(), talkSecs = ((Date.now() - qStart) / 1000).toFixed(1);
   const wasPrompted = prompted, how = mode;
-  const wav = toWav(question); question = [];
+  // Nothing more was said since the pause check: its transcript is the whole question, no need to send again.
+  const reuse = peekFor === lastVoice && peekText !== null && !peekBusy && how !== "maybe" ? peekText : null;
+  const wav = reuse === null ? toWav(question) : null; question = [];
   if (how !== "followup") $("listenText").textContent = "One moment.";
   let text = "";
   try {
-    uploading = true;
-    let r;
-    try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how }, body: wav, signal: withTimeout(20000) }); }
-    finally { uploading = false; }
-    const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
-    const heard = d.text || "";
-    if (how === "maybe" && !HEARD_WAKE.test(heard)) {   // not "Hey Claude" after all: go back quietly
+    let heard;
+    if (reuse !== null) heard = reuse;
+    else {
+      uploading = true;
+      let r;
+      if (how === "maybe") { checking = true; checkBuf = []; checkHeard = false; }
+      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how }, body: wav, signal: withTimeout(20000) }); }
+      finally { uploading = false; checking = false; }
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
+      heard = d.text || "";
+    }
+    const justHey = how === "maybe" && !HEARD_WAKE.test(heard) && wakeHeard(heard);
+    if (how === "maybe" && !wakeHeard(heard)) {   // not "Hey Claude" after all: go back quietly
       if (DEBUG) status(`not the wake word: "${heard.slice(0, 40)}"`);
       backToListening(true);
-      cooldownUntil = Date.now() + 3000;   // don't keep re-checking the same conversation
+      cooldownUntil = Date.now() + 1500;   // don't keep re-checking the same conversation
       return;
     }
+    if (justHey) { if (DEBUG) status(`counted "${heard}" as the wake word`); }
     if (how === "maybe" && music) { musicStoppedForQuestion = true; stopMusic(true); }   // it was her after all
-    text = fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
+    if (how === "wake" && !HEARD_WAKE.test(heard)) heard = heard.replace(HEY_LIKE, "");   // "Hey Todd, ..." confirmed by the pause check
+    text = justHey ? fixNames(heard.trim().replace(JUST_HEY.test(heard.trim()) ? /^.*$/ : HEY_LIKE, "").trim()) : fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
   } catch (e) {
     status("hearing problem: " + e.message);
     await say("Sorry, I'm having trouble hearing right now. Please try again in a minute.", true);
     return backToListening(true);
   }
   if (!text) {
+    if (how === "maybe" && checkHeard) {
+      // She already started her question while it was checking: keep listening, no "Yes?".
+      question = checkBuf; checkBuf = [];
+      mode = "wake"; prompted = true; heardSpeech = true; lastVoice = checkLastVoice;
+      qStart = Date.now() - question.length * CHUNK / SR * 1000;
+      $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen");
+      state = "capturing";
+      return;
+    }
     if ((how === "wake" || how === "maybe") && !wasPrompted) { state = "capturing"; mode = "wake"; return askYes(); }
     return backToListening(how !== "followup");
   }
@@ -594,7 +702,7 @@ async function finishQuestion() {
     lastUse = Date.now(); $("aa").textContent = "";
     return backToListening(true);
   }
-  if (!music && STOP_WORDS.test(text) && text.split(/\s+/).length <= 4) {   // "Hey Claude, stop" after cutting an answer short
+  if (!music && STOP_WORDS.test(text) && text.split(/\s+/).length <= 4 && !/\?\s*$/.test(text)) {   // "Hey Claude, stop" after cutting an answer short
     $("aa").textContent = ""; return backToListening(true);
   }
   if (how === "followup") { show("listen"); $("listenText").textContent = "One moment."; }
@@ -670,12 +778,12 @@ function fitAnswer() {
 }
 
 // ---------------------------------------------------------------- speaking
-// Claude marks room numbers and codes as <digits>3122</digits>:
-// the screen shows 3122, the voice says "3, 1, 2, 2".
+// Claude marks room numbers and codes as <digits>1204</digits>:
+// the screen shows 1204, the voice says "1, 2, 0, 4".
 // Claude also adds <play song="3"/>, <stop/> and <screen name="calendar"/>,
 // which are never shown or spoken.
 // Digits are spelled out as words ("three, one, two, two"). The voice service
-// sometimes swallowed a repeated digit when it was given "3, 1, 2, 2".
+// sometimes swallowed a repeated digit when it was given "1, 2, 0, 4".
 const DIGIT_WORDS = { 0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine" };
 const TAGS = /<(done|stop)\s*\/?>|<play\s[^>]*>|<screen\s[^>]*>/g;
 const forScreen = t => t.replace(TAGS, "").replace(/<\/?digits>/g, "").trim();
@@ -685,7 +793,7 @@ const forScreen = t => t.replace(TAGS, "").replace(/<\/?digits>/g, "").trim();
 let SAY_LIKE = {};
 const sayLike = t => Object.entries(SAY_LIKE).reduce(
   (x, [w, sound]) => x.replace(new RegExp("\\b" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), sound), t)
-  // Digits already split up, like "3, 1, 2, 2", become words too. Otherwise the voice
+  // Digits already split up, like "1, 2, 0, 4", become words too. Otherwise the voice
   // can read "2 may" as "May second".
   .replace(/\b\d(?:\s*,\s*\d)+\b/g, m => m.split(/\s*,\s*/).map(n => DIGIT_WORDS[n]).join(", "));
 const forVoice = t => sayLike(t).replace(TAGS, "").replace(/<digits>\s*([0-9 ()-]+?)\s*<\/digits>/g,
@@ -953,6 +1061,8 @@ const ready = (async () => {
     if (c.fade_seconds) FADE_S = Number(c.fade_seconds);
     if (c.pause_rotation_after_use_seconds) PAUSE_AFTER_USE_MS = Number(c.pause_rotation_after_use_seconds) * 1000;
     if (c.calendar_hold_seconds) CAL_HOLD_MS = Number(c.calendar_hold_seconds) * 1000;
+    if (c.answer_after_seconds) END_SILENCE_MS = Number(c.answer_after_seconds) * 1000;
+    if (c.patience_seconds) PATIENCE_MS = Math.max(END_SILENCE_MS, Number(c.patience_seconds) * 1000);
   } catch (e) {}
   document.querySelectorAll(".name").forEach(n => n.textContent = NAME);
   await loadWake();

@@ -39,6 +39,8 @@ DEFAULTS = {
     "wake_confirm_threshold": 0.15,     # softer wake score, confirmed by the speech-to-text
     "wake_word": True,                  # False = button only: no audio is sent unless the button is pressed
     "show_sending_indicator": True,     # small "Sending" light while audio is recorded and sent
+    "answer_after_seconds": 1.0,        # quiet after a finished-sounding question before it answers
+    "patience_seconds": 3.0,            # quiet allowed after an unfinished one ("When is my..."); raise if she needs longer
     "rotate_seconds": 45,               # main screen and calendar screen take turns
     "fade_seconds": 2.5,
     "pause_rotation_after_use_seconds": 30,
@@ -478,8 +480,12 @@ def audio_summary(days=7):
         if day not in out:
             if len(out) >= days:
                 break
-            out[day] = {"sent": 0, "false": 0, "button": 0, "seconds": 0.0}
+            out[day] = {"sent": 0, "false": 0, "button": 0, "peek": 0, "seconds": 0.0}
         d = out[day]
+        if e.get("trigger") == "peek":      # a pause check re-sends part of the same question
+            d["peek"] += 1
+            d["seconds"] += e.get("seconds", 0)
+            continue
         d["sent"] += 1
         d["seconds"] += e.get("seconds", 0)
         d["false"] += 1 if e.get("false_alarm") else 0
@@ -568,7 +574,8 @@ class Handler(BaseHTTPRequestHandler):
                 resp.close()
         elif path == "/api/config":
             keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "rotate_seconds", "fade_seconds",
-                    "pause_rotation_after_use_seconds", "calendar_hold_seconds"]
+                    "pause_rotation_after_use_seconds", "calendar_hold_seconds",
+                    "answer_after_seconds", "patience_seconds"]
             vals = {k: self.cfg.get(k, DEFAULTS.get(k, 0.5)) for k in keys}
             saved = assistant.load_secrets().get("wake_threshold", "")
             if saved:
@@ -787,8 +794,8 @@ def notes_page():
                     f"<td><b>{html.escape(label)}</b></td><td>{html.escape(n.get('note',''))}</td></tr>")
     table = "".join(rows) or "<tr><td>Nothing yet.</td></tr>"
     audio_rows = "".join(f"<tr><td>{d}</td><td>{v['sent']}</td><td>{v['false']}</td><td>{v['button']}</td>"
-                         f"<td>{round(v['seconds'])}</td></tr>" for d, v in audio_summary().items()) \
-        or "<tr><td colspan=5>Nothing sent yet.</td></tr>"
+                         f"<td>{v.get('peek', 0)}</td><td>{round(v['seconds'])}</td></tr>" for d, v in audio_summary().items()) \
+        or "<tr><td colspan=6>Nothing sent yet.</td></tr>"
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Notes</title>{PAGE_STYLE}</head><body>
 <h1>Notes for the family</h1>
@@ -797,8 +804,9 @@ def notes_page():
 <h2>Audio sent for speech-to-text</h2>
 <p>How many times a recording was sent to the speech-to-text service each day. "False alarms" were
 soft wake-ups where it turned out nobody said "Hey Claude"; those recordings went no further.
+"Pause checks" were the start of a question re-sent when she paused, to tell whether she had finished.
 What was said is never saved here.</p>
-<table><tr><td><b>Day</b></td><td><b>Times sent</b></td><td><b>False alarms</b></td><td><b>Button presses</b></td><td><b>Total seconds</b></td></tr>
+<table><tr><td><b>Day</b></td><td><b>Times sent</b></td><td><b>False alarms</b></td><td><b>Button presses</b></td><td><b>Pause checks</b></td><td><b>Total seconds</b></td></tr>
 {audio_rows}</table>
 <p><a href="/">Back to the display</a></p></body></html>"""
 
