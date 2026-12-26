@@ -1,0 +1,67 @@
+// ---------------------------------------------------------------- settings
+const SR = 16000, CHUNK = 1280, MEL_CONTEXT = 480;   // 80 ms audio chunks
+const WAKE_MODELS = ["hey_claude.onnx", "hey_jarvis_v0.1.onnx"];
+let THRESHOLD = 0.5;          // can be set as wake_threshold in config.json
+// A softer score than THRESHOLD still starts listening, but only counts if the
+// speech-to-text then hears "Hey Claude" in the recording. This catches the
+// first "Hey Claude" without letting the TV wake the display.
+let MAYBE_THRESHOLD = 0.15;
+let WAKE_NAME = "Hey Claude";  // shown on screen; follows whichever model loads
+const PREROLL_CHUNKS = 13;        // ~1 s kept from before the wake word fires
+let END_SILENCE_MS = 1000;        // quiet this long ends a finished-sounding question (answer_after_seconds)
+let PATIENCE_MS = 3000;           // quiet allowed after an unfinished one, "When is my..." (patience_seconds)
+const PEEK_MS = 550;              // at a pause this long, check whether the question sounds finished
+const WAIT_FOR_SPEECH_MS = 1800;  // nothing said after the wake word: ask "Yes?"
+const AFTER_PROMPT_MS = 7000;
+const FOLLOW_UP_MS = 9000;        // after an answer, listen this long without the wake word
+const MAX_QUESTION_MS = 20000;     // a long question still ends at a pause; this is the outer limit
+const MAX_SPOKEN_SENTENCES = 4;    // longer answers stay on screen in full but only this much is read aloud
+const MAX_FOLLOWUPS = 2;           // follow-ups in a row before "Hey Claude" or the button is needed again
+const ANSWER_STAYS_MS = 45 * 1000;
+
+let NAME = "Mom";
+// The speech-to-text spells some family names the common way. Fix them before
+// they are shown ("You asked: ...") or sent to Claude.
+// Set in config.json as "name_fixes", for example {"Jon": "John"}.
+let NAME_FIXES = {}, FAMILY_AND = "your family", STAFF = "the staff";
+let SHOW_SENDING = true, WAKE_ON = true;   // config.json: show_sending_indicator, wake_word
+const fixNames = t => Object.entries(NAME_FIXES).reduce(
+  // Phrases (with a space) match in any letter case, like "q sara sara", and the words
+  // may be split by spaces, commas, periods or dashes ("Q. Sara", "Q-Sara").
+  (x, [from, to]) => x.replace(new RegExp("\\b" + from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[\\s,.\\-]+") + "\\b",
+    from.includes(" ") ? "gi" : "g"), to), t);
+const $ = id => document.getElementById(id);
+// With ?debug=1 the corner keeps the last 5 messages, newest at the bottom.
+let statusLog = [];
+const status = t => {
+  if (!DEBUG) { $("status").textContent = t || ""; return; }
+  if (t) { statusLog.push(t); statusLog = statusLog.slice(-5); }
+  $("status").textContent = statusLog.join("\n");
+};
+const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
+const DEBUG = new URLSearchParams(location.search).has("debug");
+
+// Claude marks room numbers and codes as <digits>1204</digits>:
+// the screen shows 1204, the voice says "1, 2, 0, 4".
+// Claude also adds <play song="3"/>, <stop/> and <screen name="calendar"/>,
+// which are never shown or spoken.
+// Digits are spelled out as words ("one, two, zero, four"). The voice service
+// sometimes swallowed a repeated digit when it was given "1, 2, 0, 4".
+const DIGIT_WORDS = { 0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine" };
+const TAGS = /<(done|stop)\s*\/?>|<play\s[^>]*>|<screen\s[^>]*>/g;
+const forScreen = t => t.replace(TAGS, "").replace(/<\/?digits>/g, "").trim();
+// Phone numbers are read in groups: "2, 4, 0... 4, 0, 1... 4, 6, 3, 9".
+// Words the voice says wrong, spelled the way they sound. The screen keeps the real spelling.
+// Set in config.json as "say_like", for example {"Nguyen": "Win"}.
+let SAY_LIKE = {};
+const sayLike = t => Object.entries(SAY_LIKE).reduce(
+  (x, [w, sound]) => x.replace(new RegExp("\\b" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), sound), t)
+  // Digits already split up, like "1, 2, 0, 4", become words too. Otherwise the voice
+  // can read "2 may" as "May second".
+  .replace(/\b\d(?:\s*,\s*\d)+\b/g, m => m.split(/\s*,\s*/).map(n => DIGIT_WORDS[n]).join(", "));
+const forVoice = t => sayLike(t).replace(TAGS, "").replace(/<digits>\s*([0-9 ()-]+?)\s*<\/digits>/g,
+  (m, d) => d.split(/[\s()-]+/).filter(Boolean).map(g => g.split("").map(n => DIGIT_WORDS[n] || n).join(", ")).join("... "))
+  .replace(/<\/?digits>/g, "");

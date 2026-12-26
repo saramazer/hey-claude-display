@@ -530,11 +530,11 @@ class Handler(BaseHTTPRequestHandler):
     last_beat = 0.0   # when the display page last said it was alive
     calendar = None
 
-    def send(self, code, body, ctype):
+    def send(self, code, body, ctype, cache="no-store"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
@@ -594,6 +594,16 @@ class Handler(BaseHTTPRequestHandler):
             f = HERE / "models" / path[8:]
             if f.is_file():
                 self.send(200, f.read_bytes(), "application/octet-stream")
+            else:
+                self.send(404, b"Not found", "text/plain")
+        elif (path.startswith("/css/") and path.endswith(".css") and "/" not in path[5:] and ".." not in path) \
+                or (path.startswith("/js/") and path.endswith(".js") and "/" not in path[4:] and ".." not in path):
+            folder, name = path[1:].split("/")
+            f = HERE / folder / name
+            if f.is_file():
+                # no-cache: always check for a new copy, so old and new files never mix after an update.
+                ctype = "text/css" if folder == "css" else "text/javascript"
+                self.send(200, f.read_bytes(), ctype + "; charset=utf-8", "no-cache")
             else:
                 self.send(404, b"Not found", "text/plain")
         elif path == "/manifest.json":

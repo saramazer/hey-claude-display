@@ -11,6 +11,7 @@
 - **Pause checks** column in the daily audio counts on the notes page.
 
 ### Changed
+- Split ask.html into separate files; no change in behavior.
 - **Soft wake-ups keep recording** while they are being checked, so the person
   can go straight on with their question and nothing is lost.
 - "Hey" plus one word, or a word that sounds like "Claude", now passes the

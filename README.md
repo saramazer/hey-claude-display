@@ -117,8 +117,34 @@ Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
 `calendar_hold_seconds`) and wake word levels (`wake_threshold`,
 `wake_confirm_threshold`) have sensible defaults in `server.py`.
 
-## The Google Sheet
+## What's in this folder
 
+| File | What it does |
+| --- | --- |
+| `ask.html` | The main display page: the layout of each screen |
+| `css/display.css` | Colors, sizes and fonts for the main page |
+| `js/config.js` | Settings, name fixes and pronunciations |
+| `js/screens.js` | Switching screens, taking turns, the calendar screen |
+| `js/wake.js` | Hearing "Hey Claude" |
+| `js/voices.js` | Learned voices and the "learn a voice" screen |
+| `js/speech.js` | Speaking the answers |
+| `js/music.js` | Playing songs |
+| `js/mic.js` | The microphone, recording a question, pause checks |
+| `js/ask.js` | Sending questions, showing answers, follow-ups, "stop" |
+| `js/health.js` | Check-ins and unplugged alerts |
+| `js/app.js` | Start-up, taps and keys, timers. Must load last |
+| `server.py` | The small web server on the tablet, plus /setup and /notes |
+| `assistant.py` | Talks to Claude, Deepgram and ntfy |
+| `sheet.py`, `weather.py` | Read the Google Sheet and the local weather |
+| `index.html` | A calendar-only page at /calendar |
+| `wake-test.html`, `voice-test.html` | Test pages for the wake word and the voice |
+| `config.json`, `answers.json` | Personal settings and sample answers |
+| `start.sh`, `update.sh`, `get-models.sh` | Start, update, and download the wake word helper models |
+
+The `js` files are plain scripts that share variables, so `ask.html` must keep loading
+them in the same order. There is no build step.
+
+## The Google Sheet
 Make a Google Sheet with these tabs. The column names must match.
 
 | Tab | Columns |

@@ -1,0 +1,74 @@
+  /* Colors from the "ask me anything" mockup */
+  :root { --bg: #12263F; --panel: #24456B; --text: #FFFFFF; --soft: #D5DEEA; --accent: #FFD166; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+         background: var(--bg); color: var(--text); user-select: none; }
+  /* Screens cross-fade. --fade is short for answers and long (2.5 s) when the
+     main screen and the calendar take turns. */
+  .view { position: absolute; inset: 0; display: flex; flex-direction: column;
+          justify-content: center; padding: 5vh 6vw; box-sizing: border-box;
+          opacity: 0; visibility: hidden;
+          transition: opacity var(--fade, .35s) ease, visibility 0s linear var(--fade, .35s); }
+  .view.on { opacity: 1; visibility: visible; transition: opacity var(--fade, .35s) ease, visibility 0s; }
+  /* Calendar screen */
+  #cal { flex-direction: row; padding: 0; justify-content: flex-start; }
+  #cal .today { width: 31vw; box-sizing: border-box; background: #0C1B2E; padding: 7vh 3.4vw;
+                display: flex; flex-direction: column; justify-content: center; gap: 3.2vh; }
+  #cal .t1 { font-size: 3.8vh; color: var(--soft); }
+  #cal .t2 { font-size: 10.5vh; font-weight: 700; line-height: 1; }
+  #cal .t3 { font-size: 6.2vh; font-weight: 700; color: var(--accent); line-height: 1.1; }
+  #cal .rule { height: 3px; background: #3B5778; }
+  #cal .t4 { font-size: 6.2vh; font-weight: 700; line-height: 1.15; }
+  #cal .t5 { font-size: 8vh; line-height: 1; }
+  #cal .list { flex: 1; min-width: 0; box-sizing: border-box; padding: 5.5vh 3.8vw 4.5vh;
+               display: flex; flex-direction: column; gap: 2vh; }
+  #cal .head { font-size: 5vh; font-weight: 700; }
+  #cal .card { display: flex; gap: 2vw; align-items: center; background: var(--panel); color: #fff;
+               border-radius: 2.2vh; padding: 2.2vh 2vw; }
+  #cal .card.todaycard { background: #FFE9A8; color: #14181F; }
+  #cal .when { width: 18vw; flex-shrink: 0; }
+  #cal .day { font-size: 4.5vh; font-weight: 700; }
+  #cal .time { font-size: 3.75vh; }
+  #cal .what { min-width: 0; }
+  #cal .title { font-size: 4.75vh; font-weight: 700; line-height: 1.1; }
+  #cal .detail { font-size: 3.25vh; color: var(--soft); margin-top: .5vh; }
+  #cal .todaycard .detail { color: #3A3F47; }
+  #cal .none { font-size: 5vh; color: var(--soft); }
+  #cal .tip { margin-top: auto; font-size: 4vh; color: var(--soft); }
+  #cal .tip b { color: var(--accent); }
+  /* Music screen */
+  #music { align-items: flex-start; gap: 3.5vh; padding: 8vh 6vw; }
+  #music .clock { position: absolute; top: 5vh; right: 4.7vw; font-size: 4vh; color: var(--soft); }
+  #music .what { font-size: 5.5vh; color: var(--soft); }
+  #music .title { font-size: 12vh; font-weight: 700; line-height: 1.05; max-width: 54vw; }
+  #music .artist { font-size: 6.5vh; color: var(--accent); font-weight: 700; max-width: 54vw; }
+  #music .stop { margin-top: 3vh; background: var(--panel); border-radius: 2.2vh; padding: 2.7vh 2.4vw;
+                 font-size: 4.7vh; max-width: 54vw; }
+  #music .stop b { color: var(--accent); }
+  /* YouTube needs its player visible and at least 200 x 200 pixels. */
+  #ytwrap { position: absolute; right: 4.7vw; top: 50%; transform: translateY(-50%);
+            width: 34vw; aspect-ratio: 16 / 9; min-height: 210px; border-radius: 2vh; overflow: hidden; background: #000; }
+  #ytwrap iframe, #yt { width: 100%; height: 100%; border: 0; }
+  #ytcover { position: absolute; inset: 0; }   /* taps on the video stop the music too */
+  #home h1 { font-size: 12vh; line-height: 1.15; font-weight: 700; margin: 0; }
+  #home h1 .wake { color: var(--accent); }
+  #home .examples { margin-top: 5vh; font-size: 5.5vh; line-height: 1.35; color: var(--soft); }
+  #listen .big { font-size: 13vh; font-weight: 700; color: var(--accent); }
+  #listen .dot { display: inline-block; width: 6vh; height: 6vh; border-radius: 50%;
+                 background: var(--accent); margin-right: 3vw; vertical-align: middle;
+                 animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+  #listen .sub { font-size: 6vh; margin-top: 4vh; color: var(--soft); min-height: 8vh; }
+  #answer { justify-content: flex-start; }
+  #answer .q { font-size: 5.5vh; color: var(--soft); margin-bottom: 3vh; }
+  #answer .a { font-size: 11vh; line-height: 1.2; font-weight: 700; }
+  #answer .more { position: absolute; left: 6vw; bottom: 4vh; font-size: 5vh; color: var(--accent); }
+  #start { background: var(--panel); align-items: center; text-align: center; z-index: 5; }
+  #start .big { font-size: 12vh; font-weight: 700; }
+  #start .sub { font-size: 4.5vh; margin-top: 3vh; color: var(--soft); }
+  #status { position: absolute; right: 2vw; bottom: 1.5vh; font-size: 2.2vh; color: #7f93ad; z-index: 6; white-space: pre-line; text-align: right; }
+  /* Shows whenever sound is being recorded to send for speech-to-text. */
+  #sending { position: absolute; top: 2vh; right: 2vw; z-index: 7; display: none; align-items: center; gap: .8vw;
+             background: rgba(0,0,0,.35); color: #fff; border-radius: 3vh; padding: .8vh 1.4vw; font-size: 2.4vh; }
+  #sending.on { display: flex; }
+  #sending .dot { width: 1.6vh; height: 1.6vh; border-radius: 50%; background: #FF5A5F; }

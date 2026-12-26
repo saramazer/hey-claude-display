@@ -1,0 +1,183 @@
+const STOP_WORDS = /^\W*((okay|ok|alright|all right|no|oh|hey|just|please|claude)[\s,.!]+)*(stop|never ?mind|shush|hush|turn (it|that|the music|the song) off|turn off the (music|song)|that's enough|enough|quiet|be quiet|pause|no more music)\b/i;
+let uploading = false;
+async function askYes() {
+  prompted = true; state = "busy";
+  $("listenText").textContent = "Yes?"; $("heard").textContent = ""; show("listen");
+  question = []; promptRecording = true;
+  try { await say("Yes?", true); } finally { promptRecording = false; }
+  qStart = Date.now(); lastVoice = qStart; heardSpeech = false; raw = new Float32Array(0);
+  state = "capturing";
+}
+
+let musicStoppedForQuestion = false;
+function backToListening(goHome) {
+  musicStoppedForQuestion = false;
+  state = "listening"; raw = new Float32Array(0); resetWake();
+  cooldownUntil = Date.now() + 800; warm = 12; mode = "wake";
+  $("more").textContent = "";
+  if (music && music.ducked) duckMusic(false);
+  if (music && music.paused) { resumeMusic(); history = []; return; }
+  if (goHome || !$("aa").textContent) { restScreen(); history = []; }
+  else if (current === "listen") show("answer");   // a follow-up that turned out to be noise
+}
+
+// ---------------------------------------------------------------- sending
+function toWav(chunks) {
+  let len = 0; chunks.forEach(c => len += c.length);
+  const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, len * 2, true);
+  let o = 44;
+  for (const c of chunks) for (const s of c) { const x = Math.max(-1, Math.min(1, s)); v.setInt16(o, x * 32767, true); o += 2; }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+function withTimeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
+async function postJson(url, obj) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj), signal: withTimeout(45000) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d;
+}
+
+let history = [], answerShownAt = 0;
+
+let tTalk = 0;
+let followupsInRow = 0;
+async function finishQuestion() {
+  state = "busy";
+  if (mode === "followup") followupsInRow++; else followupsInRow = 0;
+  const t0 = performance.now(), talkSecs = ((Date.now() - qStart) / 1000).toFixed(1);
+  const wasPrompted = prompted, how = mode;
+  // Nothing more was said since the pause check: its transcript is the whole question, no need to send again.
+  const reuse = peekFor === lastVoice && peekText !== null && !peekBusy && how !== "maybe" ? peekText : null;
+  const wav = reuse === null ? toWav(question) : null; question = [];
+  if (how !== "followup") $("listenText").textContent = "One moment.";
+  let text = "";
+  try {
+    let heard;
+    if (reuse !== null) heard = reuse;
+    else {
+      uploading = true;
+      let r;
+      if (how === "maybe") { checking = true; checkBuf = []; checkHeard = false; }
+      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how }, body: wav, signal: withTimeout(20000) }); }
+      finally { uploading = false; checking = false; }
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
+      heard = d.text || "";
+    }
+    const justHey = how === "maybe" && !HEARD_WAKE.test(heard) && wakeHeard(heard);
+    if (how === "maybe" && !wakeHeard(heard)) {   // not "Hey Claude" after all: go back quietly
+      if (DEBUG) status(`not the wake word: "${heard.slice(0, 40)}"`);
+      backToListening(true);
+      cooldownUntil = Date.now() + 1500;   // don't keep re-checking the same conversation
+      return;
+    }
+    if (justHey) { if (DEBUG) status(`counted "${heard}" as the wake word`); }
+    if (how === "maybe" && music) { musicStoppedForQuestion = true; stopMusic(true); }   // it was her after all
+    if (how === "wake" && !HEARD_WAKE.test(heard)) heard = heard.replace(HEY_LIKE, "");   // "Hey Todd, ..." confirmed by the pause check
+    text = justHey ? fixNames(heard.trim().replace(JUST_HEY.test(heard.trim()) ? /^.*$/ : HEY_LIKE, "").trim()) : fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
+  } catch (e) {
+    status("hearing problem: " + e.message);
+    await say("Sorry, I'm having trouble hearing right now. Please try again in a minute.", true);
+    return backToListening(true);
+  }
+  if (!text) {
+    if (how === "maybe" && checkHeard) {
+      // She already started her question while it was checking: keep listening, no "Yes?".
+      question = checkBuf; checkBuf = [];
+      mode = "wake"; prompted = true; heardSpeech = true; lastVoice = checkLastVoice;
+      qStart = Date.now() - question.length * CHUNK / SR * 1000;
+      $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen");
+      state = "capturing";
+      return;
+    }
+    if ((how === "wake" || how === "maybe") && !wasPrompted) { state = "capturing"; mode = "wake"; return askYes(); }
+    return backToListening(how !== "followup");
+  }
+  $("heard").textContent = text;
+  // "Stop" while a song is playing is handled right here, so the song is
+  // always really stopped and nothing can start it again later.
+  if ((music || musicStoppedForQuestion) && STOP_WORDS.test(text)) {
+    stopMusic(true); history = [];
+    $("aq").textContent = "You asked: " + text; $("aa").textContent = "Okay, I've stopped the music.";
+    show("answer"); answerShownAt = Date.now();
+    await say("Okay, I've stopped the music.");
+    lastUse = Date.now(); $("aa").textContent = "";
+    return backToListening(true);
+  }
+  if (!music && STOP_WORDS.test(text) && text.split(/\s+/).length <= 4 && !/\?\s*$/.test(text)) {   // "Hey Claude, stop" after cutting an answer short
+    $("aa").textContent = ""; return backToListening(true);
+  }
+  if (how === "followup") { show("listen"); $("listenText").textContent = "One moment."; }
+  const t1 = performance.now();
+  history.push({ role: "user", content: text });
+  let answer, reply;
+  try {
+    const playing = music ? music.title + (music.artist ? " by " + music.artist : "") : "";
+    reply = await postJson("/api/ask", { history, playing });
+    answer = reply.answer;
+    status("");
+  } catch (e) {
+    status("answer problem: " + e.message);
+    history.pop();
+    await say(`Sorry, I can't answer right now. Please ask ${STAFF}, or try again in a minute.`, true);
+    return backToListening(true);
+  }
+  const t2 = performance.now();
+  const done = /<done\s*\/?>/.test(answer);
+  history.push({ role: "assistant", content: forScreen(answer) });
+  $("aq").textContent = "You asked: " + text;
+  $("aa").textContent = forScreen(answer);
+  $("more").textContent = "";
+  show("answer"); fitAnswer(); answerShownAt = Date.now();
+  window.timing = `recorded ${talkSecs}s · heard ${((t1 - t0) / 1000).toFixed(1)}s · answered ${((t2 - t1) / 1000).toFixed(1)}s`;
+  status(window.timing);
+  await say(forVoice(answer));
+  lastUse = Date.now();   // only a real answer pauses the taking turns, not a false wake-up or a tap
+  if (speechInterrupted) { speechInterrupted = false; history = []; return; }   // she cut it short and is already asking again
+  // Music and screen requests ride along at the end of the answer as tags.
+  if (reply.song) {
+    $("aa").textContent = ""; history = [];
+    stopMusic(true);           // a new song replaces the one that was paused
+    backToListening(true);
+    return playSong(reply.song);
+  }
+  if (/<stop\s*\/?>/.test(answer) || /stopped the music|turned (off )?the music( off)?/i.test(answer)) { await sleep(1500); stopMusic(); $("aa").textContent = ""; return backToListening(true); }
+  const scr = (answer.match(/<screen\s+name="(\w+)"/) || [])[1];
+  if (scr === "calendar") {
+    await sleep(1200); $("aa").textContent = ""; history = [];
+    backToListening(true);
+    holdCalUntil = Date.now() + CAL_HOLD_MS; show("cal"); return;
+  }
+  if (scr === "home") { await sleep(1200); $("aa").textContent = ""; return backToListening(true); }
+  if (music && music.paused) {   // a question in the middle of a song: back to the song
+    await sleep(1500); $("aa").textContent = ""; return backToListening(true);
+  }
+  if (done) {               // she said thanks or goodbye: back to the start shortly
+    await sleep(4000);
+    $("aa").textContent = "";
+    return backToListening(true);
+  }
+  // Follow-up: listen for a moment without the wake word, but only a couple of times in a row,
+  // so the TV can't keep a conversation going.
+  if (followupsInRow >= MAX_FOLLOWUPS) {
+    $("more").textContent = `To ask something else, say "${WAKE_NAME}".`;
+    followupsInRow = 0;
+    return backToListening();
+  }
+  $("more").textContent = "You can ask me something else.";
+  raw = new Float32Array(0);
+  beginCapture("followup");
+}
+
+// Start answers very large, and step down only if they would run off the screen.
+function fitAnswer() {
+  const el = $("aa"), box = $("answer");
+  const room = () => box.clientHeight - el.offsetTop - box.clientHeight * 0.12;
+  for (let vh = 11; vh >= 5; vh -= 0.5) {
+    el.style.fontSize = vh + "vh";
+    if (el.scrollHeight <= room()) break;
+  }
+}
