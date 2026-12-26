@@ -15,4 +15,4 @@ if [ -n "$model" ]; then
   cp "$model" "$HOME/hey-claude-display/models/hey_claude.onnx"
   echo "Installed wake word model from $model"
 fi
-cd "$HOME/hey-claude-display" && python server.py
+exec sh "$HOME/hey-claude-display/start.sh"

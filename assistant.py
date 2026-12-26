@@ -12,6 +12,7 @@ import os
 import re
 import secrets as _random
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -220,7 +221,16 @@ No lists, no headings, no symbols, no emoji.
 - Talk to {name} the way you would talk to any adult. Don't use her name in your answers; at most \
 use it once in a whole conversation, for a greeting or goodbye. Repeating her name sounds \
 condescending.
-- Use the family's answers below. Keep their wording and facts. Do not add facts that are not here.
+- For anything about {name}'s own life (her family, friends, appointments, medicine, health, money, \
+where things are, her home, her routine, her past), use only the family's answers below. Keep their \
+wording and facts. Never add or guess facts about her life that are not here.
+- General questions that are not about her own life, like "What is AI?", "Who was the first \
+president?", "How many ounces are in a cup?" or "What does a giraffe eat?", you may answer from your \
+own general knowledge, in one to three short, simple sentences. Don't notify the family for these. \
+You have no internet, so for today's weather, news, sports scores or anything that changes day to \
+day, say kindly that you can't look that up, and suggest she ask the staff or turn on the TV. \
+Never give medical, legal or money advice, even as general knowledge; those go to {fam_or} or \
+the staff as the family's rules say.
 - Use today's date and time to fill in things like the next Senior Center day, whether the cafeteria \
 is open now, how many days until something, and ages from birthdays.
 - If a question is unusual or doesn't match the answers exactly, work out what she most likely \
@@ -234,7 +244,7 @@ offer the other likely meaning.
 - If {name} simply chats or says thank you, answer kindly in a sentence.
 - If she is ending the conversation (thank you, that's all, goodbye, okay great), end your reply \
 with <done/> so the screen can go back to the start.
-- If the answer is not covered here, say "I'm not sure. I'll ask {fam_or}." and use the \
+- If a question about her own life is not covered here, say "I'm not sure. I'll ask {fam_or}." and use the \
 notify_family tool with her question.
 - Every time your reply tells her you will ask, tell, or let {fam_or} know anything, you must \
 call notify_family in that same reply. No exceptions, even for a repeated question.
@@ -313,11 +323,59 @@ TITLES = {"no answer": "{n} asked something with no answer on file",
           "health concern": "{n}: possible health concern",
           "song request": "{n} asked for a song that isn't on the Music tab",
           "song problem": "A song on the Music tab wouldn't play",
-          "test": "Test from {n}'s display"}
+          "test": "Test from {n}'s display",
+          "power": "{n}'s display: power",
+          "service": "{n}'s display: a service isn't working"}
 
 
-def notify_phones(kind, note):
-    """Sends a phone notification to the family through ntfy."""
+PENDING = []          # notifications that failed to send, retried by retry_pending()
+_pending_lock = threading.Lock()
+
+
+def notify_phones(kind, note, _retrying=False):
+    """Sends a phone notification to the family through ntfy. Failed ones are retried later."""
+    if not load_secrets().get("ntfy_topic", "").strip():
+        return False           # no channel set up yet: nothing to retry
+    ok = _send_ntfy(kind, note)
+    if not ok and not _retrying and kind != "test":
+        with _pending_lock:
+            if len(PENDING) < 200:
+                PENDING.append({"kind": kind, "note": note, "since": time.time()})
+    return ok
+
+
+def retry_pending():
+    """Tries the failed notifications again; gives up on ones older than a day."""
+    with _pending_lock:
+        items, PENDING[:] = list(PENDING), []
+    for it in items:
+        if time.time() - it["since"] > 86400:
+            continue
+        late = "" if time.time() - it["since"] < 300 else " (sent late; the tablet couldn't reach the notification service earlier)"
+        if not _send_ntfy(it["kind"], it["note"] + late):
+            with _pending_lock:
+                PENDING.append(it)
+
+
+# Tell the family once (not every time) when Claude or the speech service keeps failing.
+_service = {}
+
+
+def service_result(name, ok, error=""):
+    st = _service.setdefault(name, {"fails": 0, "alerted": 0.0})
+    if ok:
+        if st["alerted"]:
+            notify_phones("service", f"{name} is working again on the display.")
+        st.update(fails=0, alerted=0.0)
+        return
+    st["fails"] += 1
+    if st["fails"] >= 2 and time.time() - st["alerted"] > 3600:
+        st["alerted"] = time.time()
+        notify_phones("service", f"{name} isn't working on the display, so it can't answer right now. "
+                                 f"Error: {str(error)[:160]}")
+
+
+def _send_ntfy(kind, note):
     topic = load_secrets().get("ntfy_topic", "").strip()
     if not topic:
         return False

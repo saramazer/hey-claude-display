@@ -1,0 +1,5 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Copy this file to ~/.termux/boot/ (with the Termux:Boot app installed) so the
+# display server starts by itself whenever the tablet turns on.
+termux-wake-lock
+sh "$HOME/hey-claude-display/start.sh" > "$HOME/hey-claude-display/server.log" 2>&1

@@ -37,6 +37,8 @@ DEFAULTS = {
     "port": 8080,
     "calendar_days_for_answers": 120,   # how far ahead Claude can see appointments
     "wake_confirm_threshold": 0.15,     # softer wake score, confirmed by the speech-to-text
+    "wake_word": True,                  # False = button only: no audio is sent unless the button is pressed
+    "show_sending_indicator": True,     # small "Sending" light while audio is recorded and sent
     "rotate_seconds": 45,               # main screen and calendar screen take turns
     "fade_seconds": 2.5,
     "pause_rotation_after_use_seconds": 30,
@@ -444,6 +446,52 @@ class Calendar:
 
 
 MUSIC_DIR = HERE / "music"
+VOICES_PATH = HERE / "voices.json"   # learned voices; private to this tablet, never in the zip
+TZNAME = "America/New_York"           # replaced from config.json at start-up
+AUDIO_LOG = HERE / "audio-log.jsonl"  # when audio was sent (never what was said); for the notes page
+
+
+def log_audio(trigger, seconds, false_alarm):
+    entry = {"time": datetime.now(ZoneInfo(TZNAME)).isoformat(timespec="seconds"), "trigger": trigger,
+             "seconds": round(seconds, 1), "false_alarm": bool(false_alarm)}
+    try:
+        with AUDIO_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def audio_summary(days=7):
+    """Per-day counts of audio sent for speech-to-text, newest day first."""
+    from collections import OrderedDict
+    out = OrderedDict()
+    try:
+        lines = AUDIO_LOG.read_text(encoding="utf-8").splitlines()[-5000:]
+    except OSError:
+        lines = []
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        day = e["time"][:10]
+        if day not in out:
+            if len(out) >= days:
+                break
+            out[day] = {"sent": 0, "false": 0, "button": 0, "seconds": 0.0}
+        d = out[day]
+        d["sent"] += 1
+        d["seconds"] += e.get("seconds", 0)
+        d["false"] += 1 if e.get("false_alarm") else 0
+        d["button"] += 1 if e.get("trigger") == "button" else 0
+    return out
+
+
+def load_voices():
+    try:
+        return json.loads(VOICES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"voices": []}
 
 
 def youtube_id(link):
@@ -473,6 +521,7 @@ def pick_song(answer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    last_beat = 0.0   # when the display page last said it was alive
     calendar = None
 
     def send(self, code, body, ctype):
@@ -518,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 resp.close()
         elif path == "/api/config":
-            keys = ["wake_threshold", "wake_confirm_threshold", "rotate_seconds", "fade_seconds",
+            keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "rotate_seconds", "fade_seconds",
                     "pause_rotation_after_use_seconds", "calendar_hold_seconds"]
             vals = {k: self.cfg.get(k, DEFAULTS.get(k, 0.5)) for k in keys}
             saved = assistant.load_secrets().get("wake_threshold", "")
@@ -558,6 +607,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, f.read_bytes(), ctype)
             else:
                 self.send(404, b"Not found", "text/plain")
+        elif path == "/api/voices":
+            self.send_json(200, load_voices())
         elif path == "/api/state":
             body = json.dumps(self.calendar.state()).encode("utf-8")
             self.send(200, body, "application/json")
@@ -582,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ics_url": form.get("ics_url", [""])[0],
                     "ntfy_topic": form.get("ntfy_topic", [""])[0],
                     "sheet_url": form.get("sheet_url", [""])[0],
+                    "healthcheck_url": form.get("healthcheck_url", [""])[0],
                     "wake_threshold": wake_value(form.get("wake_threshold", [""])[0]),
                 })
                 if form.get("sheet_url", [""])[0].strip():
@@ -594,19 +646,62 @@ class Handler(BaseHTTPRequestHandler):
                 msg = "Test notification sent. Check your phone." if ok else \
                     "Could not send. Save a channel name first, and check the tablet's internet."
                 self.send(200, setup_page(msg, self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/heartbeat":
+                Handler.last_beat = time.time()
+                self.send_json(200, {"ok": True})
+            elif path == "/api/power":
+                p = json.loads(self.body() or b"{}")
+                if p.get("event") == "unplugged":
+                    msg = (f"The display's charger seems to be unplugged (battery {p.get('level', '?')}%). "
+                           "The screen will turn off when the battery runs out.")
+                else:
+                    msg = f"The display is charging again (battery {p.get('level', '?')}%)."
+                assistant.notify_phones("power", msg)
+                self.send_json(200, {"ok": True})
             elif path == "/api/transcribe":
-                text = assistant.transcribe(self.body(), self.cfg)
+                wav = self.body()
+                try:
+                    text = assistant.transcribe(wav, self.cfg)
+                    assistant.service_result("The speech-to-text service (Deepgram)", True)
+                except Exception as e:
+                    assistant.service_result("The speech-to-text service (Deepgram)", False, e)
+                    raise
+                trigger = (self.headers.get("X-Trigger") or "unknown")[:20]
+                false_alarm = trigger == "maybe" and not re.search(
+                    r"\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b", text or "", re.I)
+                log_audio(trigger, max(0, len(wav) - 44) / 32000, false_alarm)
                 self.send_json(200, {"text": text})
             elif path == "/api/ask":
                 req = json.loads(self.body() or b"{}")
                 days = int(self.cfg.get("calendar_days_for_answers", 120))
-                answer = assistant.ask(req.get("history", []), self.cfg,
-                                       self.calendar.upcoming(days=days, limit=40), req.get("playing", ""))
+                try:
+                    answer = assistant.ask(req.get("history", []), self.cfg,
+                                           self.calendar.upcoming(days=days, limit=40), req.get("playing", ""))
+                    assistant.service_result("Claude", True)
+                except Exception as e:
+                    assistant.service_result("Claude", False, e)
+                    raise
                 song = pick_song(answer)
                 if song and song.get("problem"):
                     assistant.add_note("song problem", f'{song["title"]}: {song["problem"]}',
                                        datetime.now(ZoneInfo(self.cfg["timezone"])))
                 self.send_json(200, {"answer": answer, "song": song})
+            elif path == "/api/voices":
+                v = json.loads(self.body() or b"{}")
+                name = str(v.get("name", "Voice"))[:40]
+                temps = [[float(x) for x in t][:384] for t in v.get("templates", [])][:20]
+                data = load_voices()
+                data["voices"] = [x for x in data["voices"] if x.get("name") != name]
+                data["voices"].append({"name": name, "threshold": float(v.get("threshold", 0.8)),
+                                       "templates": temps})
+                VOICES_PATH.write_text(json.dumps(data), encoding="utf-8")
+                self.send_json(200, {"ok": True, "voices": [x["name"] for x in data["voices"]]})
+            elif path == "/api/voices/delete":
+                name = json.loads(self.body() or b"{}").get("name")
+                data = load_voices()
+                data["voices"] = [x for x in data["voices"] if name and x.get("name") != name]
+                VOICES_PATH.write_text(json.dumps(data), encoding="utf-8")
+                self.send_json(200, {"ok": True})
             elif path == "/api/song-problem":
                 info = json.loads(self.body() or b"{}")
                 assistant.add_note("song problem", f'{info.get("title", "A song")} would not play on the '
@@ -667,11 +762,15 @@ def setup_page(message="", calendar=None, answer_sheet=None):
 <input name="ntfy_topic" type="text" value="{html.escape(st['ntfy_topic'] or assistant.suggested_topic())}">
 <p style="font-size:2.2vh">{"Saved." if st['ntfy_topic'] else "Not saved yet. A random name is filled in for you; tap Save to keep it."}
 Subscribe to this exact name in the ntfy app on each family member's phone.</p>
+<label>Healthchecks.io ping link, optional ({"saved" if assistant.load_secrets().get("healthcheck_url") else "not set"})</label>
+<input name="healthcheck_url" type="password" placeholder="https://hc-ping.com/...">
+<p style="font-size:2.2vh">The display checks in every 5 minutes while it is running. Healthchecks.io alerts you if the check-ins stop.</p>
 <label>Wake word sensitivity (now {html.escape(str(assistant.load_secrets().get("wake_threshold") or "0.5"))})</label>
 <input name="wake_threshold" type="text" inputmode="decimal" placeholder="0.5">
 <p style="font-size:2.2vh">Lower wakes more easily, like 0.35. Higher wakes less often, like 0.6. Open the display
 with <b>localhost:8080/?debug=1</b> to see how each "Hey Claude" scores. Reload the display after saving.</p>
 <button type="submit">Save</button></form>
+<p style="font-size:2.4vh">To teach the display someone's voice, open <b>localhost:8080/?enroll=1</b>.</p>
 <form method="post" action="/setup/test-notify"><button type="submit">Send a test notification</button></form>
 <h1 style="margin-top:5vh">Answer sheet</h1><p>{sheet_status}</p>
 <h1 style="margin-top:5vh">Calendar</h1><p>{cal_status}</p>{preview}
@@ -687,15 +786,46 @@ def notes_page():
         rows.append(f"<tr><td>{html.escape(n.get('time','').replace('T',' '))}</td>"
                     f"<td><b>{html.escape(label)}</b></td><td>{html.escape(n.get('note',''))}</td></tr>")
     table = "".join(rows) or "<tr><td>Nothing yet.</td></tr>"
+    audio_rows = "".join(f"<tr><td>{d}</td><td>{v['sent']}</td><td>{v['false']}</td><td>{v['button']}</td>"
+                         f"<td>{round(v['seconds'])}</td></tr>" for d, v in audio_summary().items()) \
+        or "<tr><td colspan=5>Nothing sent yet.</td></tr>"
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Notes</title>{PAGE_STYLE}</head><body>
 <h1>Notes for the family</h1>
 <p>Every question she asked, newest first, plus anything Claude flagged for you: questions with no answer on file, things she is out of, and health concerns.</p>
-<table>{table}</table><p><a href="/">Back to the display</a></p></body></html>"""
+<table>{table}</table>
+<h2>Audio sent for speech-to-text</h2>
+<p>How many times a recording was sent to the speech-to-text service each day. "False alarms" were
+soft wake-ups where it turned out nobody said "Hey Claude"; those recordings went no further.
+What was said is never saved here.</p>
+<table><tr><td><b>Day</b></td><td><b>Times sent</b></td><td><b>False alarms</b></td><td><b>Button presses</b></td><td><b>Total seconds</b></td></tr>
+{audio_rows}</table>
+<p><a href="/">Back to the display</a></p></body></html>"""
+
+
+def background_jobs():
+    """Every 2 minutes: retry failed notifications. Every 5 minutes: check in with
+    Healthchecks.io, but only if the display page itself said it was alive recently."""
+    n = 0
+    while True:
+        time.sleep(120)
+        n += 1
+        try:
+            assistant.retry_pending()
+        except Exception as e:
+            print("Retrying notifications failed:", e)
+        url = assistant.load_secrets().get("healthcheck_url", "").strip()
+        if url and n % 2 == 0 and time.time() - Handler.last_beat < 180:
+            try:
+                urllib.request.urlopen(url, timeout=15).read()
+            except Exception as e:
+                print("Healthchecks check-in failed:", e)
 
 
 def main():
     cfg = load_config()
+    global TZNAME
+    TZNAME = cfg.get("timezone", TZNAME)
     assistant.configure(cfg)
     cal = Calendar(cfg)
     Handler.calendar = cal
@@ -704,6 +834,7 @@ def main():
     assistant.SHEET = answer_sheet
     Handler.sheet = answer_sheet
     threading.Thread(target=answer_sheet.loop, daemon=True).start()
+    threading.Thread(target=background_jobs, daemon=True).start()
     threading.Thread(target=cal.loop, daemon=True).start()
     port = int(cfg["port"])
     print(f"Display running at http://localhost:{port}  (setup: /setup, notes: /notes)")

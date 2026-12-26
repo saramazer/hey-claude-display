@@ -71,6 +71,24 @@ product and is not affiliated with or endorsed by Anthropic.
 To update later, put the new zip in Downloads and run
 `sh ~/hey-claude-display/update.sh`.
 
+### Keep it running without visits
+
+- **Start on boot:** install **Termux:Boot** from F-Droid, open it once, then run
+  `mkdir -p ~/.termux/boot && cp ~/hey-claude-display/termux-boot/start-display ~/.termux/boot/`.
+  Also exempt Termux from battery optimization (Settings > Apps > Termux > Battery > Unrestricted).
+- **Crash restart:** `start.sh` restarts the server if it ever stops on its own.
+- **Kiosk app:** a kiosk browser such as Fully Kiosk can lock the tablet to the display.
+  Allow the microphone and sound in its settings and open
+  `http://localhost:8080/?autostart=1` to skip "Tap to start".
+- **Alerts:** the family's phones are notified if the charger is unplugged for more than a
+  minute, or if Claude or the speech-to-text service keeps failing. Notifications that
+  can't be sent are retried for up to a day.
+- **Healthchecks.io (optional):** paste a ping link on /setup. The display checks in every
+  5 minutes while the page is running, and Healthchecks.io alerts you if it goes silent
+  (set the period to 5 minutes and the grace time to 10).
+- **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
+  lets the family update or restart it from home.
+
 ## Personalize it (config.json)
 
 Everything personal lives in `config.json`, not in the code:
@@ -85,6 +103,9 @@ Everything personal lives in `config.json`, not in the code:
 | `name_fixes` | Spelling fixes for what was heard, like `{"Jon": "John"}` |
 | `say_like` | How the voice should pronounce a word, like `{"Nguyen": "Win"}` |
 | `timezone` | Their time zone |
+| `wake_word` | `true` to wake on "Hey Claude"; `false` for button only, so no audio is sent unless the button is pressed |
+| `show_sending_indicator` | Shows a small "Sending" light in the corner whenever audio is recorded and sent |
+| `wake_confirm_threshold` | The soft wake level (default 0.15). Lower catches more attempts but sends more short clips |
 
 Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
 `calendar_hold_seconds`) and wake word levels (`wake_threshold`,
@@ -118,6 +139,39 @@ the first "Hey Claude" register without letting the TV wake the display.
 
 Open **localhost:8080/?debug=1** to see wake word scores, and adjust the
 sensitivity on /setup.
+
+**Teaching it a voice.** The wake word model was trained on computer voices,
+so it can miss a particular person, especially an older voice. Open
+**localhost:8080/?enroll=1**, type the person's name, and have them say
+"Hey Claude" about 8 times, tapping Record before each. The display then
+also wakes on that voice, still double-checked by the speech-to-text. Add as
+many people as you like. Learned voices are saved only on the tablet, in
+`voices.json`.
+
+## What leaves the tablet
+
+- **While waiting:** nothing. The wake word runs on the tablet itself.
+- **When it thinks it heard "Hey Claude"** (or a learned voice), or when the button is pressed:
+  about one second before that moment plus what follows, until about a second of silence
+  (10 seconds at most), is sent to **Deepgram** to be turned into text.
+- **Soft wakes:** a weaker match is sent too, but only to check it. If Deepgram doesn't hear
+  "Claude" in it, the recording goes no further: it is not sent to Claude, not saved, and
+  nobody is notified. Lowering `wake_confirm_threshold` catches more real attempts but
+  sends more of these short checks.
+- **The question's text** (not the audio) goes to **Claude** for an answer, together with the
+  family's sheet and the next few months of the calendar.
+- **The answer's text** goes to **Deepgram** to be spoken aloud.
+- **Notifications** go through **ntfy** to the family's phones.
+
+**See it happen:** with `show_sending_indicator` on, a small "Sending" light shows in the
+corner whenever audio is being recorded or sent. The notes page (localhost:8080/notes)
+counts how many times audio was sent each day and how many were false alarms. It never
+records what was said.
+
+**Want the strictest privacy?** Set `wake_word` to `false` and use the USB button. Then audio
+is sent only when someone presses it.
+
+Check your Deepgram account's data settings too, so audio isn't kept to improve its models.
 
 ## Privacy notes
 

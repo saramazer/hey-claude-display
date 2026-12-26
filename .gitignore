@@ -1,0 +1,11 @@
+# Private to each install: never commit these
+secrets.json
+voices.json
+audio-log.jsonl
+server.log
+sheet_cache.json
+calendar_cache.ics
+family-notes.jsonl
+music/*.mp3
+music/*.m4a
+__pycache__/

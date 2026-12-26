@@ -21,5 +21,8 @@
   },
   "say_like": {
     "Nguyen": "Win"
-  }
+  },
+  "wake_word": true,
+  "show_sending_indicator": true,
+  "wake_confirm_threshold": 0.15
 }
