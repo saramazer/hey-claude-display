@@ -98,6 +98,9 @@ listen and answer.
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
 
+**Chrome or a kiosk app?** We use Chrome. We also tried Fully Kiosk Browser, but "Hey Claude" was
+recognized less reliably on our tablet, so we went back. Yours may differ.
+
 ### Reload without a tap (experimental)
 
 An update to the page normally needs someone to reload it and tap "Tap to start". The page can also
