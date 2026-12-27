@@ -33,6 +33,8 @@
 - **Similar numbers aren't mixed up:** a sheet answer like "1204 reminds you of your watch
   code of 2204" is no longer taken to mean they are the same number.
 - Claude no longer corrects itself or explains its answer out loud.
+- **Codes in questions:** when the speech-to-text splits up a code from the sheet, like
+  "3 456" for 3456, it is put back together before it is shown or sent to Claude.
 - **Two unanswered questions in a row:** the spoken answer could be about the
   first question. It is now always about the latest one, and text written
   before and after a family notification is combined into one answer.

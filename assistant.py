@@ -141,9 +141,37 @@ def transcribe(wav_bytes, cfg):
                           "Content-Type": "audio/wav"}, wav_bytes)
     data = json.loads(body)
     try:
-        return data["results"]["channels"][0]["alternatives"][0]["transcript"].strip()
+        text = data["results"]["channels"][0]["alternatives"][0]["transcript"].strip()
     except (KeyError, IndexError):
         return ""
+    return join_codes(text, sheet_codes())
+
+
+def sheet_codes():
+    """The four-digit codes in the family's answers, like a room number."""
+    try:
+        _, rows = _load_answers(date.today())
+        return set(re.findall(r"<digits>(\d{4})</digits>", tag_codes("\n".join(f"{q}\n{a}" for _, q, a in rows))))
+    except Exception as e:
+        print("Could not read the codes from the sheet:", e)
+        return set()
+
+
+def join_codes(text, codes):
+    """Deepgram sometimes splits a code, like "3 456" or "34 56". Puts the known ones back together.
+    "Thirty four fifty six" can even come back as "30 4 56", "30 04/56" or "30 450 '6"."""
+    for n in codes:
+        p, q, r, s = n
+        forms = [r"(?:, |[ ,-])?['\u2019]?".join(n), f"{p}0[ ,]+0?{q}[ ,/]+['\u2019]?{r}{s}",
+                 f"{p}0[ ,]+{q}{r}0[ ,]+['\u2019]?{s}"]
+        text = re.sub(r"(?<![\d$])(?<!\d[-,.:/])(?:" + "|".join(forms) + r")(?!\d|[-,.:/]\d)", n, text)
+        ones = "zero one two three four five six seven eight nine".split()
+        tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        one = [ones[int(x)] for x in n]
+        first, last = ([tens[int(x)]] + ([ones[int(y)]] if y != "0" else []) if x > "1" else None for x, y in (n[:2], n[2:]))
+        said = [one] + ([one[:2] + last] if last else []) + ([first + last] if first and last else [])
+        text = re.sub(r"\b(?:" + "|".join(r"[\s,-]+".join(x) for x in said) + r")\b", n, text, flags=re.I)
+    return text
 
 
 # ------------------------------------------------------------------ speaking
