@@ -98,6 +98,21 @@ listen and answer.
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
 
+### Reload without a tap (experimental)
+
+An update to the page normally needs someone to reload it and tap "Tap to start". The page can also
+reload and start by itself, if Chrome allows sound and the microphone without a tap. Open it from the
+home screen icon and set the microphone to "Allow" first.
+
+- **Once, when you ask:** run `touch ~/hey-claude-display/reload-page.flag` on the tablet. The page
+  reloads when nobody has used it for 2 minutes.
+- **After every update:** set `auto_reload` to `true` in `config.json` and restart the server.
+- **How it went:** `curl -s localhost:8080/api/page-version`.
+
+It is off by default, and new. In our first two tries on a tablet, one worked and one was followed by
+a black screen that needed a restart, for a reason we haven't found. Try it only with someone at the
+tablet. If Chrome blocks the start, the page shows "Tap to start" and the family is notified.
+
 ## Personalize it (config.json)
 
 Everything personal lives in `config.json`, not in the code:
@@ -117,6 +132,7 @@ Everything personal lives in `config.json`, not in the code:
 | `wake_confirm_threshold` | The soft wake level (default 0.15). Lower catches more attempts but sends more short clips |
 | `answer_after_seconds` | How long to wait after a question that sounds finished (default 1) |
 | `patience_seconds` | How long to wait after one that sounds unfinished (default 3). Raise it if the person needs more time |
+| `auto_reload` | Experimental, default `false`. `true` lets the page reload itself after an update. See "Reload without a tap" |
 | `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
 Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
@@ -138,6 +154,7 @@ Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
 | `js/mic.js` | The microphone, recording a question, pause checks |
 | `js/ask.js` | Sending questions, showing answers, follow-ups, "stop" |
 | `js/health.js` | Check-ins and unplugged alerts |
+| `js/reload.js` | Reloading after an update without a tap (experimental, off) |
 | `js/app.js` | Start-up, taps and keys, timers. Must load last |
 | `server.py` | The small web server on the tablet, plus /setup and /notes |
 | `assistant.py` | Talks to Claude, Deepgram and ntfy |

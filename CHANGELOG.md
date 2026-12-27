@@ -9,6 +9,8 @@
   sounds finished. Unfinished ones get about 3 seconds, finished ones about 1.
   Adjust with `patience_seconds` and `answer_after_seconds`.
 - **Pause checks** column in the daily audio counts on the notes page.
+- **Reload without a tap** (experimental, off by default): the page can reload itself after an
+  update. See the README before turning it on.
 
 ### Changed
 - Answer timings (recorded, heard, answered, voice) show only with `?debug=1`.

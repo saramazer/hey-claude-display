@@ -3,6 +3,7 @@ secrets.json
 voices.json
 audio-log.jsonl
 server.log
+reload-page.flag
 sheet_cache.json
 calendar_cache.ics
 family-notes.jsonl

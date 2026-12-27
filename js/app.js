@@ -1,3 +1,4 @@
+if (!window.ort) startByItself();   // the library didn't load, so nothing below will run: try again
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/";
 ort.env.wasm.numThreads = 1;
 resetWake();
@@ -122,6 +123,8 @@ document.addEventListener("click", goFullScreen, true);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 $("start").addEventListener("click", e => { e.stopPropagation(); startDisplay(); }, true);
+checkForUpdate(); setInterval(checkForUpdate, PAGE_CHECK_MS);
+startByItself();
 async function startDisplay() {
   if (state !== "off") return;
   $("start").querySelector(".big").textContent = "Starting...";

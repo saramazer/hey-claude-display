@@ -9,6 +9,7 @@ Run:  python3 server.py
 Then open http://localhost:8080 in a browser (full screen on the Pi).
 """
 import html
+import hashlib
 import json
 import re
 import urllib.parse
@@ -44,6 +45,7 @@ DEFAULTS = {
     "rotate_seconds": 45,               # main screen and calendar screen take turns
     "fade_seconds": 2.5,
     "pause_rotation_after_use_seconds": 30,
+    "auto_reload": False,               # True = the display page reloads itself after an update
     "calendar_hold_seconds": 180,       # "show me the calendar" keeps it up this long
     **assistant.ASSISTANT_DEFAULTS,
 }
@@ -526,8 +528,21 @@ def pick_song(answer):
             f'with that name is in the music folder.'}
 
 
+RELOAD_FLAG = HERE / "reload-page.flag"   # "touch" this file to ask the display page to reload once
+
+
+def page_version():
+    """Changes whenever a file of the display page changes."""
+    h = hashlib.sha256()
+    for f in [HERE / "ask.html", *sorted((HERE / "css").glob("*.css")), *sorted((HERE / "js").glob("*.js"))]:
+        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()[:12]
+
+
 class Handler(BaseHTTPRequestHandler):
     last_beat = 0.0   # when the display page last said it was alive
+    page_running = ""  # what it said then: what it is doing and its version
+    last_reload = None  # how the last reload without a tap went
     calendar = None
 
     def send(self, code, body, ctype, cache="no-store"):
@@ -624,6 +639,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, f.read_bytes(), ctype)
             else:
                 self.send(404, b"Not found", "text/plain")
+        elif path == "/api/page-version":
+            self.send_json(200, {
+                "version": page_version(), "auto_reload": self.cfg.get("auto_reload") is True,
+                "reload_asked": RELOAD_FLAG.stat().st_mtime if RELOAD_FLAG.exists() else 0,
+                "page_running": Handler.page_running, "last_reload": Handler.last_reload,
+                "last_seen_seconds": round(time.time() - Handler.last_beat) if Handler.last_beat else None})
         elif path == "/api/voices":
             self.send_json(200, load_voices())
         elif path == "/api/state":
@@ -664,7 +685,17 @@ class Handler(BaseHTTPRequestHandler):
                     "Could not send. Save a channel name first, and check the tablet's internet."
                 self.send(200, setup_page(msg, self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
             elif path == "/api/heartbeat":
+                Handler.page_running = self.body().decode("utf-8", "replace")[:60]
                 Handler.last_beat = time.time()
+                self.send_json(200, {"ok": True})
+            elif path == "/api/reload-result":
+                r = json.loads(self.body() or b"{}")
+                Handler.last_reload = {"ok": bool(r.get("ok")), "why": str(r.get("why", ""))[:200],
+                                       "time": datetime.now().isoformat(timespec="seconds")}
+                print("Page reload:", Handler.last_reload)
+                if not r.get("ok"):
+                    assistant.notify_phones("display", "The display reloaded after an update and needs one tap "
+                                            "on the screen to start again.")
                 self.send_json(200, {"ok": True})
             elif path == "/api/power":
                 p = json.loads(self.body() or b"{}")
