@@ -47,6 +47,8 @@ DEFAULTS = {
     "pause_rotation_after_use_seconds": 30,
     "auto_reload": False,               # True = the display page reloads itself after an update
     "calendar_hold_seconds": 180,       # "show me the calendar" keeps it up this long
+    "claude_daily_alert": 5.0,          # tell the family when a day's questions cost more than this (0 = never)
+    "deepgram_low_balance": 10.0,       # tell the family when less than this many dollars is left
     **assistant.ASSISTANT_DEFAULTS,
 }
 
@@ -418,6 +420,14 @@ class Calendar:
         return {"events": events, "demo": demo,
                 "have_calendar": bool(text), "error": error}
 
+    def events(self, days=30, limit=25):
+        """The coming appointments as build_week() makes them, or None without a calendar."""
+        with self.lock:
+            text = self.text
+        if not self.url() or not text:
+            return None
+        return build_week(text, dict(self.cfg, days_ahead=days, max_events=limit))
+
     def upcoming(self, days=30, limit=25):
         """Appointments for Claude to answer from, as plain sentences."""
         if not self.url():
@@ -426,9 +436,8 @@ class Calendar:
             text = self.text
         if not text:
             return []
-        cfg = dict(self.cfg, days_ahead=days, max_events=limit)
         out = []
-        for e in build_week(text, cfg):
+        for e in self.events(days, limit):
             day = {"TODAY": "Today", "Tomorrow": "Tomorrow"}.get(e["day_label"], e["day_label"])
             when = f"{day}, {e['date_label']}" + ("" if e["time_label"] == "All day" else f" at {e['time_label']}")
             out.append(f"{when}: {e['title']}." + (f" {e['detail']}" if e["detail"] else ""))
@@ -729,8 +738,9 @@ class Handler(BaseHTTPRequestHandler):
                     text = assistant.transcribe(wav, self.cfg)
                     assistant.service_result("The speech-to-text service (Deepgram)", True)
                 except Exception as e:
-                    assistant.service_result("The speech-to-text service (Deepgram)", False, e)
-                    raise
+                    told = assistant.service_result("The speech-to-text service (Deepgram)", False, e)
+                    print("Error on", path, ":", e)
+                    return self.send_json(500, {"error": str(e), "told": told})
                 trigger = (self.headers.get("X-Trigger") or "unknown")[:20]
                 false_alarm = trigger == "maybe" and not re.search(
                     r"\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b", text or "", re.I)
@@ -746,8 +756,18 @@ class Handler(BaseHTTPRequestHandler):
                                            self.calendar.upcoming(days=days, limit=40), req.get("playing", ""))
                     assistant.service_result("Claude", True)
                 except Exception as e:
-                    assistant.service_result("Claude", False, e)
-                    raise
+                    told = assistant.service_result("Claude", False, e)
+                    print("Error on", path, ":", e)
+                    backup = None
+                    try:      # the time, the date and the next appointment don't need Claude
+                        backup = assistant.backup_answer((req.get("history") or [{}])[-1].get("content", ""),
+                                                         datetime.now(ZoneInfo(self.cfg["timezone"])),
+                                                         self.calendar.events(days=days, limit=40))
+                    except Exception as e2:
+                        print("No backup answer:", e2)
+                    if backup:
+                        return self.send_json(200, {"answer": backup, "song": None, "backup": True})
+                    return self.send_json(500, {"error": str(e), "told": told})
                 song = pick_song(answer)
                 if song and song.get("problem"):
                     assistant.add_note("song problem", f'{song["title"]}: {song["problem"]}',
@@ -812,6 +832,7 @@ def setup_page(message="", calendar=None, answer_sheet=None):
     msg = f'<p class="ok">{html.escape(message)}</p>' if message else ""
     cal_status = html.escape(calendar.status()) if calendar else ""
     sheet_status = html.escape(answer_sheet.status()) if answer_sheet else ""
+    money = "<br>".join(html.escape(x) for x in assistant.money_status(datetime.now(ZoneInfo(TZNAME)).date()))
     preview = ""
     if calendar and calendar.url():
         items = calendar.upcoming() or []
@@ -839,6 +860,7 @@ with <b>localhost:8080/?debug=1</b> to see how each "Hey Claude" scores. Reload 
 <button type="submit">Save</button></form>
 <p style="font-size:2.4vh">To teach the display someone's voice, open <b>localhost:8080/?enroll=1</b>.</p>
 <form method="post" action="/setup/test-notify"><button type="submit">Send a test notification</button></form>
+<h1 style="margin-top:5vh">Credit</h1><p>{money}</p>
 <h1 style="margin-top:5vh">Answer sheet</h1><p>{sheet_status}</p>
 <h1 style="margin-top:5vh">Calendar</h1><p>{cal_status}</p>{preview}
 <p style="margin-top:5vh"><a href="/">Go to the display</a> &nbsp; <a href="/notes">Notes for the family</a></p>
@@ -882,6 +904,8 @@ def background_jobs():
             assistant.retry_pending()
         except Exception as e:
             print("Retrying notifications failed:", e)
+        if n % 720 == 1:                   # soon after starting, then once a day
+            assistant.check_deepgram_balance(Handler.cfg)
         url = assistant.load_secrets().get("healthcheck_url", "").strip()
         if url and n % 2 == 0 and time.time() - Handler.last_beat < 180:
             try:
@@ -895,6 +919,7 @@ def main():
     global TZNAME
     TZNAME = cfg.get("timezone", TZNAME)
     assistant.configure(cfg)
+    assistant.SPEND_PATH = HERE / "spend.json"   # private to this tablet, never in the zip
     cal = Calendar(cfg)
     Handler.calendar = cal
     Handler.cfg = cfg

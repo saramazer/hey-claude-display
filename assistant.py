@@ -533,7 +533,8 @@ TITLES = {"no answer": "{n} asked something with no answer on file",
           "song problem": "A song on the Music tab wouldn't play",
           "test": "Test from {n}'s display",
           "power": "{n}'s display: power",
-          "service": "{n}'s display: a service isn't working"}
+          "service": "{n}'s display: a service isn't working",
+          "credit": "{n}'s display: check the credit"}
 
 
 PENDING = []          # notifications that failed to send, retried by retry_pending()
@@ -569,18 +570,185 @@ def retry_pending():
 _service = {}
 
 
+def problem_kind(error):
+    """What went wrong, from the service's error text: "credit", "key", "busy", "internet" or ""."""
+    e = str(error).lower()
+    if "credit balance" in e or "enough credits" in e or "payment_required" in e or " said 402" in e:
+        return "credit"
+    if re.search(r" said 40[13]\b", e):
+        return "key"
+    if re.search(r" said (429|5\d\d)\b", e):
+        return "busy"
+    if "urlopen error" in e or "timed out" in e:
+        return "internet"
+    return ""
+
+
+def problem_note(name, error):
+    """The phone message, in plain words."""
+    claude = name == "Claude"
+    can = ("Until then the display can only answer the time, the date and the next appointment."
+           if claude else "Until then the display can't hear questions.")
+    kind = problem_kind(error)
+    if kind == "credit":
+        where = "platform.claude.com, under Billing" if claude else "console.deepgram.com, under Billing"
+        return f"{name} is out of credit. Add more at {where}. {can} It starts again by itself."
+    if kind == "key":
+        return f"{name} refused the display's key. Check the key on the tablet's setup page. {can}"
+    if kind == "busy":
+        return f"{name} is having problems on its side. This usually passes by itself. {can}"
+    if kind == "internet":
+        return f"The display couldn't reach {name}. Check the tablet's Wi-Fi. {can}"
+    return f"{name} isn't working on the display. {can} Error: {str(error)[:160]}"
+
+
 def service_result(name, ok, error=""):
-    st = _service.setdefault(name, {"fails": 0, "alerted": 0.0})
+    """Returns True if the family has been told about the problem, so the display may say so."""
+    st = _service.setdefault(name, {"fails": 0, "alerted": 0.0, "told": False})
     if ok:
         if st["alerted"]:
             notify_phones("service", f"{name} is working again on the display.")
-        st.update(fails=0, alerted=0.0)
-        return
+        st.update(fails=0, alerted=0.0, told=False)
+        return False
     st["fails"] += 1
-    if st["fails"] >= 2 and time.time() - st["alerted"] > 3600:
+    needed = 1 if problem_kind(error) in ("credit", "key") else 2     # those don't pass by themselves
+    if st["fails"] >= needed and time.time() - st["alerted"] > 3600:
         st["alerted"] = time.time()
-        notify_phones("service", f"{name} isn't working on the display, so it can't answer right now. "
-                                 f"Error: {str(error)[:160]}")
+        st["told"] = bool(notify_phones("service", problem_note(name, error)))
+    return st["told"]
+
+
+# ------------------------------------------------------------------ money
+
+# US dollars per million tokens: (input, cache write, cache read, output). From
+# platform.claude.com/docs/en/about-claude/pricing, December 2026. Only used for the estimate.
+PRICES = {"claude-sonnet-5-6": (2, 2.5, 0.10, 10), "claude-sonnet-5-5": (2, 2.5, 0.10, 10),
+          "claude-sonnet-5": (2, 2.5, 0.20, 10), "claude-opus-5-6": (4, 5, 0.20, 20),
+          "claude-opus-5-5": (4, 5, 0.20, 20), "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50)}
+SPEND_PATH = None            # set by server.py, so tests never write to it
+_spend_lock = threading.Lock()
+
+
+def read_spend():
+    try:
+        return json.loads(SPEND_PATH.read_text(encoding="utf-8"))
+    except (AttributeError, OSError, ValueError):
+        return {"days": {}, "alerted": ""}
+
+
+def count_spend(cfg, usage, now):
+    """Adds up what the display's own questions cost, and tells the family once on an unusually costly
+    day. Claude has no way to look up the credit that is left. Never gets in the way of an answer."""
+    if SPEND_PATH is None:
+        return
+    try:
+        # A model that isn't in the list is counted at the highest price here.
+        price = PRICES.get(cfg.get("claude_model", ASSISTANT_DEFAULTS["claude_model"]), PRICES["claude-opus-5-6"])
+        used = [usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
+                                            "cache_read_input_tokens", "output_tokens")]
+        day, limit = now.date().isoformat(), float(cfg.get("claude_daily_alert", 5))
+        with _spend_lock:
+            data = read_spend()
+            data["days"][day] = data["days"].get(day, 0) + sum(n * p for n, p in zip(used, price)) / 1e6
+            data["days"] = dict(sorted(data["days"].items())[-40:])
+            over = 0 < limit <= data["days"][day] and data.get("alerted") != day
+            if over:
+                data["alerted"] = day
+            SPEND_PATH.write_text(json.dumps(data), encoding="utf-8")
+        if over:
+            note = (f"The display has used about ${data['days'][day]:.2f} of Claude credit today, more than usual. "
+                    "Check that the TV isn't setting it off, and check the balance at platform.claude.com, under Billing.")
+            threading.Thread(target=notify_phones, args=("credit", note), daemon=True).start()
+    except Exception as e:
+        print("Could not count the spending:", e)
+
+
+BALANCE = {"amount": None, "problem": "not checked yet", "alerted": 0.0}
+
+
+def _deepgram_get(path):
+    req = urllib.request.Request("https://api.deepgram.com/v1/" + path,
+                                 headers={"Authorization": "Token " + _key("deepgram_key")})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read())
+
+
+def check_deepgram_balance(cfg):
+    """Once a day: warns the family when the Deepgram credit is low. Needs a key with billing:read."""
+    try:
+        amounts = [b["amount"] for p in _deepgram_get("projects")["projects"]
+                   for b in _deepgram_get(f"projects/{p['project_id']}/balances").get("balances", [])
+                   if str(b.get("units", "")).lower() == "usd"]
+        if not amounts:
+            raise RuntimeError("Deepgram didn't give a balance in dollars")
+        BALANCE.update(amount=float(sum(amounts)), problem="")
+    except urllib.error.HTTPError as e:
+        BALANCE.update(amount=None, problem="the saved key isn't allowed to see the balance"
+                       if e.code == 403 else f"Deepgram said {e.code}")
+        return
+    except Exception as e:
+        BALANCE.update(amount=None, problem=str(e)[:120])
+        return
+    if BALANCE["amount"] >= float(cfg.get("deepgram_low_balance", 10)):
+        BALANCE["alerted"] = 0.0
+    elif time.time() - BALANCE["alerted"] > 3 * 86400:
+        BALANCE["alerted"] = time.time()
+        notify_phones("credit", f"Deepgram has ${BALANCE['amount']:.2f} left. It is how the display hears and "
+                                "speaks. Add credit at console.deepgram.com, under Billing.")
+
+
+def money_status(today):
+    """Two plain sentences for the setup page."""
+    days = read_spend()["days"]
+    month = sum(v for d, v in days.items() if d[:7] == today.isoformat()[:7])
+    claude = (f"Claude: about ${days.get(today.isoformat(), 0):.2f} today and ${month:.2f} this month, counting only "
+              "this display's questions. This is an estimate, not the credit left.")
+    return claude, ("Deepgram: " + (f"${BALANCE['amount']:.2f} left." if BALANCE["amount"] is not None
+                                    else f"balance unknown ({BALANCE['problem']})."))
+
+
+# ------------------------------------------------------------------ when Claude can't be reached
+
+_END = r"(?:\s+(?:today|now|right now|please))*\W*$"
+ASKS_TIME = re.compile(r"\b(?:what time is it|what time it is|what(?:'s| is) the time|tell me the time)" + _END)
+ASKS_DATE = re.compile(r"\b(?:what day is (?:it|today)|what day it is|what day of the week is it|what(?:'s| is) today|what date is it|"
+                       r"what(?:'s| is) (?:the date|the day|today's date))" + _END)
+ASKS_NEXT = re.compile(r"\b(?:(?:when|what)(?:'s| is) my next (?P<hair>hair )?appointment|what(?:'s| is) next on (?:my|the) calendar)" + _END)
+ASKS_DAY = re.compile(r"\b(?:do i have (?:any|an) appointments?|what appointments do i have|do i have anything|what(?:'s| is) on (?:my|the) calendar)"
+                      r" (?:for )?(?P<day>today|tomorrow)(?: please)?\W*$")
+
+
+def backup_answer(question, now, events):
+    """Simple answers without Claude, only for questions it is sure about. None means it isn't.
+    events: the calendar, as build_week() in server.py makes it, or None if there is no calendar."""
+    q = " ".join(question.lower().replace("\u2019", "'").split())
+    if ASKS_TIME.search(q):
+        return "It's " + now.strftime("%I:%M %p").lstrip("0") + "."
+    if ASKS_DATE.search(q):
+        return f"Today is {now.strftime('%A, %B')} {now.day}."
+    if events is None:
+        return None
+    def title(e):
+        return re.sub(r"\s+[-\u2013\u2014]+\s+", ", ", e["title"]).strip().rstrip(".")
+    m = ASKS_NEXT.search(q)
+    if m:
+        for e in events:
+            if e["time_label"] == "All day" or (m["hair"] and "hair" not in e["title"].lower()):
+                continue
+            if e["is_today"] and datetime.strptime(e["time_label"], "%I:%M %p").time() < now.time():
+                continue
+            day = {"TODAY": "today", "Tomorrow": "tomorrow"}.get(e["day_label"], e["day_label"])
+            what = "hair appointment" if m["hair"] else "appointment"
+            return f"The next {what} on the calendar is {day}, {e['date_label']} at {e['time_label']}. It says: {title(e)}."
+        return None
+    m = ASKS_DAY.search(q)
+    if m:
+        found = [e for e in events if e["day_label"].lower() == m["day"]]
+        if not found:
+            return f"I don't see anything on the calendar for {m['day']}."
+        return f"On the calendar for {m['day']}: " + ". Then ".join(
+            title(e) + ("" if e["time_label"] == "All day" else f" at {e['time_label']}") for e in found[:3]) + "."
+    return None
 
 
 def _send_ntfy(kind, note):
@@ -722,6 +890,7 @@ def ask(history, cfg, calendar=None, playing=""):
         body, _ = _post("https://api.anthropic.com/v1/messages", headers,
                         json.dumps(payload).encode("utf-8"), timeout=45)
         resp = json.loads(body)
+        count_spend(cfg, resp.get("usage") or {}, now)
         text = " ".join(b["text"] for b in resp.get("content", []) if b.get("type") == "text").strip()
         calls = [b for b in resp.get("content", []) if b.get("type") == "tool_use"]
         if text:

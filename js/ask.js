@@ -38,7 +38,22 @@ function toWav(chunks) {
 function withTimeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
 async function postJson(url, obj) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj), signal: withTimeout(45000) });
-  const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d;
+  const d = await r.json(); if (!r.ok) throw failed(d, r.status); return d;
+}
+const failed = (d, code) => Object.assign(new Error(d.error || code), { told: d.told === true });
+// Something isn't working: say it calmly, with nothing technical on the screen and nothing for her to fix.
+// It says the family knows only when the server really reached their phones. The details show with ?debug=1.
+async function sayTrouble(what, e) {
+  if (DEBUG) status(what + ": " + e.message); else status("");
+  const text = "I'm having a little trouble right now. It's not anything you did. "
+    + (e.told ? `I've let ${FAMILY_AND} know. ` : "") + `If you need something, please ask ${STAFF}.`;
+  $("aq").textContent = ""; $("aa").textContent = text; $("more").textContent = "";
+  show("answer"); fitAnswer(); answerShownAt = Date.now();
+  await say(text, true);
+  if (speechInterrupted) { speechInterrupted = false; history = []; return; }   // she is already asking again
+  await sleep(3000);
+  $("aa").textContent = "";
+  backToListening(true);
 }
 
 let history = [], answerShownAt = 0;
@@ -64,7 +79,7 @@ async function finishQuestion() {
       if (how === "maybe") { checking = true; checkBuf = []; checkHeard = false; }
       try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how, ...(DEBUG && { "X-Debug": ECHO_OFF ? "echo-off" : "1" }) }, body: wav, signal: withTimeout(20000) }); }
       finally { uploading = false; checking = false; }
-      const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
+      const d = await r.json(); if (!r.ok) throw failed(d, r.status);
       heard = d.text || "";
     }
     const justHey = how === "maybe" && !HEARD_WAKE.test(heard) && wakeHeard(heard);
@@ -89,9 +104,7 @@ async function finishQuestion() {
     text = dropWakeName(text);
     calledByName = !text && NAME_FIRST.test(heard);   // just "Hey Claude", even as a follow-up: say "Yes?"
   } catch (e) {
-    status("hearing problem: " + e.message);
-    await say("Sorry, I'm having trouble hearing right now. Please try again in a minute.", true);
-    return backToListening(true);
+    return sayTrouble("hearing problem", e);
   }
   if (!text) {
     if (how === "maybe" && checkHeard) {
@@ -130,10 +143,8 @@ async function finishQuestion() {
     answer = reply.answer;
     status("");
   } catch (e) {
-    status("answer problem: " + e.message);
     history.pop();
-    await say(`Sorry, I can't answer right now. Please ask ${STAFF}, or try again in a minute.`, true);
-    return backToListening(true);
+    return sayTrouble("answer problem", e);
   }
   const t2 = performance.now();
   const done = /<done\s*\/?>/.test(answer);

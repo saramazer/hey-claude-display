@@ -101,6 +101,27 @@ recognized less reliably on our tablet, so we went back. Yours may differ.
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
 
+### When a service is down or out of credit
+
+Claude and Deepgram are prepaid, and the display can't answer questions when either one runs out.
+
+- **Turn on auto-reload** on the Claude Console's Billing page. It is the best protection: Claude has no way
+  for a program to look up the credit that is left. Some Claude plans include monthly API credits you can claim.
+- **On the screen:** a calm message with no error text. It says the family knows only if the phone
+  notification really went out.
+- **Without Claude,** it still answers the time, the date, the next appointment, and what is on the
+  calendar today or tomorrow.
+- **On your phone:** a plain message, sent right away if the credit has run out or a key is refused.
+- **Low Deepgram credit:** checked once a day, with a notification below `deepgram_low_balance` dollars (10).
+  The key needs the `billing:read` permission, which Admin keys have. An Admin key can do more than a
+  normal one, so keep it only on the tablet. Without it, the display works but can't warn you.
+- **Unusually costly day:** the display estimates what its own questions cost and notifies you once above
+  `claude_daily_alert` dollars (5, or 0 for never). The estimate uses the prices listed in `assistant.py`.
+
+The setup page (`localhost:8080/setup`) shows both amounts under Credit.
+
+**Testing with real questions spends the same credit.** Check the balance after a lot of testing.
+
 ### Reload without a tap (experimental)
 
 An update to the page normally needs someone to reload it and tap "Tap to start". The page can also

@@ -6,9 +6,13 @@
 - The debug page saves its last 12 recordings on the tablet (`debug-audio`, never in git).
 - `?debug=1&echo=off` turns echo cancellation off on the debug page, for comparing recordings.
 - The page checks every minute that the screen is being kept on, and asks again if not.
+- **Credit warnings:** a daily Deepgram balance check, and an estimate of what Claude costs each day.
+- **Backup answers:** without Claude, the display still answers the time, date and next appointment.
 
 ### Changed
 - Shorter, larger text on the main screen.
+- When a service is down, the screen shows a calm message instead of the error, and the phone notification
+  says in plain words what to do.
 - **Fewer missed wake-ups:** 2 seconds from before the wake are kept instead of 1, learned voices get a
   little more room, and a soft wake is checked once more if the person is still talking.
 

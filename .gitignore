@@ -1,6 +1,7 @@
 # Private to each install: never commit these
 secrets.json
 voices.json
+spend.json
 audio-log.jsonl
 server.log
 reload-page.flag
