@@ -83,6 +83,9 @@ to the home screen as an app. Someone has to tap "Tap to start" again after the 
 or the page reloads. After an update, reload the page. Keep only one copy open, so two don't both
 listen and answer.
 
+**Chrome or a kiosk app?** We use Chrome. We also tried Fully Kiosk Browser, but "Hey Claude" was
+recognized less reliably on our tablet, so we went back. Yours may differ.
+
 ### Keep it running without visits
 
 - **Start on boot:** install **Termux:Boot** from F-Droid, open it once, then run
@@ -97,9 +100,6 @@ listen and answer.
   (set the period to 5 minutes and the grace time to 10).
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
-
-**Chrome or a kiosk app?** We use Chrome. We also tried Fully Kiosk Browser, but "Hey Claude" was
-recognized less reliably on our tablet, so we went back. Yours may differ.
 
 ### Reload without a tap (experimental)
 
