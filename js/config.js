@@ -44,6 +44,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
 let awake = null;   // keeps the screen on; see keepAwake() in app.js
 const DEBUG = new URLSearchParams(location.search).has("debug");
+// Only for comparing on the debug page: localhost:8080/?debug=1&echo=off
+const ECHO_OFF = DEBUG && new URLSearchParams(location.search).get("echo") === "off";
 
 // Claude marks room numbers and codes as <digits>1204</digits>:
 // the screen shows 1204, the voice says "1, 2, 0, 4".

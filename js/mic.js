@@ -24,7 +24,7 @@ async function startMic() {
   // model and the speech-to-text both do better with the plain sound. Echo
   // cancellation stays on so the display's own voice and music don't wake it.
   const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-    channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    channelCount: 1, echoCancellation: !ECHO_OFF, noiseSuppression: false, autoGainControl: false } });
   const ctx = new AudioContext({ sampleRate: SR });
   if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
   const src = ctx.createMediaStreamSource(stream);
@@ -38,6 +38,7 @@ async function startMic() {
   src.connect(node); node.connect(ctx.destination);
   stream.getAudioTracks()[0].onended = () => restartMic("microphone stopped");
   mic = { stream, ctx, node };
+  if (DEBUG) status("echo cancellation " + (stream.getAudioTracks()[0].getSettings().echoCancellation ? "on" : "OFF"));
   lastAudio = Date.now();
   warm = 25;
 }
@@ -162,7 +163,7 @@ async function startPeek() {
   peekFor = forVoice; peekBusy = true; peekVerdict = ""; peekText = null;
   try {
     const wasMaybe = mode === "maybe";
-    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": wasMaybe ? "maybe" : "peek", ...(DEBUG && { "X-Debug": "1" }) }, body: toWav(chunks), signal: withTimeout(4000) });
+    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": wasMaybe ? "maybe" : "peek", ...(DEBUG && { "X-Debug": ECHO_OFF ? "echo-off" : "1" }) }, body: toWav(chunks), signal: withTimeout(4000) });
     const d = await r.json();
     if (wasMaybe && r.ok && state === "capturing" && mode === "maybe" && peekFor === forVoice) {
       // For a soft wake, this check also settles whether it was "Hey Claude" at all.

@@ -736,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
                     r"\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b", text or "", re.I)
                 log_audio(trigger, max(0, len(wav) - 44) / 32000, false_alarm)
                 if self.headers.get("X-Debug"):
-                    save_debug_audio(wav, trigger, text)
+                    save_debug_audio(wav, trigger + ("-echo-off" if self.headers["X-Debug"] == "echo-off" else ""), text, keep=12)
                 self.send_json(200, {"text": text})
             elif path == "/api/ask":
                 req = json.loads(self.body() or b"{}")

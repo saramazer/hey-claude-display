@@ -201,9 +201,19 @@ the first "Hey Claude" register without letting the TV wake the display.
 Open **localhost:8080/?debug=1** to see wake word scores and how long each answer
 took, and adjust the sensitivity on /setup.
 
-The debug page also saves its last 5 recordings, with what was heard, in `debug-audio` on the tablet,
+The debug page also saves its last 12 recordings, with what was heard, in `debug-audio` on the tablet,
 so you can check what the microphone picked up. The normal page never saves recordings. Delete the folder
 when you're done.
+
+**When a word keeps coming out wrong,** add the wrong phrase to `name_fixes` in `config.json`. Our tablet's
+microphone goes silent between words, which can clip soft sounds, so "hair appointment" was heard as "care
+appointment". `"care appointment": "hair appointment"` fixed it. Pick phrases the person would never really
+say: that one would also change "primary care appointment". Reload the page afterward.
+
+**Comparing without echo cancellation:** open **localhost:8080/?debug=1&echo=off**. Echo cancellation
+removes the tablet's own voice and music from the microphone. In a short test on our tablet, words came
+through a little clearer without it, but "Hey Claude, stop" took three tries over a song, so the normal
+page keeps it on.
 
 ### Appointments that are easy to answer from
 

@@ -3,7 +3,8 @@
 ## December 27, 2026
 
 ### Added
-- The debug page saves its last 5 recordings on the tablet (`debug-audio`, never in git).
+- The debug page saves its last 12 recordings on the tablet (`debug-audio`, never in git).
+- `?debug=1&echo=off` turns echo cancellation off on the debug page, for comparing recordings.
 - The page checks every minute that the screen is being kept on, and asks again if not.
 
 ### Changed

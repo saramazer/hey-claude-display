@@ -62,7 +62,7 @@ async function finishQuestion() {
       uploading = true;
       let r;
       if (how === "maybe") { checking = true; checkBuf = []; checkHeard = false; }
-      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how, ...(DEBUG && { "X-Debug": "1" }) }, body: wav, signal: withTimeout(20000) }); }
+      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how, ...(DEBUG && { "X-Debug": ECHO_OFF ? "echo-off" : "1" }) }, body: wav, signal: withTimeout(20000) }); }
       finally { uploading = false; checking = false; }
       const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
       heard = d.text || "";
