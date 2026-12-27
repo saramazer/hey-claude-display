@@ -654,8 +654,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/icon-192.png", "/icon-512.png"):
             self.send(200, (HERE / path[1:]).read_bytes(), "image/png")
         elif path == "/sw.js":
-            # A minimal service worker so Chrome offers "Install app".
-            self.send(200, b"self.addEventListener('fetch', () => {});", "text/javascript")
+            # Lets Chrome offer "Install app", and shows "Starting up" while this server is not ready yet.
+            self.send(200, (HERE / "sw.js").read_bytes(), "text/javascript", "no-cache")
         elif path.startswith("/music/"):
             name = urllib.parse.unquote(path[7:])
             f = MUSIC_DIR / name

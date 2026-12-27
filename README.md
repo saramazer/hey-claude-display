@@ -101,6 +101,28 @@ recognized less reliably on our tablet, so we went back. Yours may differ.
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
 
+### After the tablet restarts
+
+Termux:Boot starts the server, which can take a minute. Open the display: it says "Starting up" until the
+server is ready, then opens by itself. Tap once to start. (Chrome needs to have opened the display at least
+once before for this screen to work.)
+
+- **Don't set a screen lock PIN.** Someone would have to type it after every restart, and the server may
+  not start until they do.
+- **If you use Tailscale to reach the tablet,** it may not reconnect after a restart, and Always-on VPN asked
+  for a PIN on our tablet. Instead, add this to a script in `~/.termux/boot/`. It worked on our tablet:
+
+  ```sh
+  (
+    for wait in 20 40 60 120; do
+      sleep $wait
+      am broadcast -a com.tailscale.ipn.CONNECT_VPN -n com.tailscale.ipn/.IPNReceiver
+    done
+  ) > "$HOME/tailscale-start.log" 2>&1 &
+  ```
+
+  Keep copies of old scripts outside that folder, because everything in it runs at start-up.
+
 ### When a service is down or out of credit
 
 Claude and Deepgram are prepaid, and the display can't answer questions when either one runs out.
@@ -184,6 +206,7 @@ Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
 | `js/app.js` | Start-up, taps and keys, timers. Must load last |
 | `server.py` | The small web server on the tablet, plus /setup and /notes |
 | `assistant.py` | Talks to Claude, Deepgram and ntfy |
+| `sw.js` | Shows "Starting up" while the server isn't ready |
 | `sheet.py`, `weather.py` | Read the Google Sheet and the local weather |
 | `index.html` | A calendar-only page at /calendar |
 | `wake-test.html`, `voice-test.html` | Test pages for the wake word and the voice |

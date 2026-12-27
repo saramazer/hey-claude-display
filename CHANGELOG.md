@@ -7,6 +7,7 @@
 - `?debug=1&echo=off` turns echo cancellation off on the debug page, for comparing recordings.
 - The page checks every minute that the screen is being kept on, and asks again if not.
 - **Credit warnings:** a daily Deepgram balance check, and an estimate of what Claude costs each day.
+- **"Starting up" screen** instead of Chrome's error page when the display is opened before the server is ready.
 - **Backup answers:** without Claude, the display still answers the time, date and next appointment.
 
 ### Changed
