@@ -35,6 +35,8 @@ product and is not affiliated with or endorsed by Anthropic.
 ## What you need
 
 - An Android tablet. Built and tested on a Samsung Galaxy Tab A11+.
+- A browser: Chrome (free) to set up and test. For everyday use we recommend the
+  **Fully Kiosk Browser** app, which needs a paid license (see below).
 - A tablet stand and a 25W USB-C charger. The screen stays on only while charging.
 - Optional: a big USB "button" that acts as a keyboard key, plus a USB-C
   OTG adapter **with PD charging pass-through**, so the tablet can charge
@@ -66,7 +68,8 @@ product and is not affiliated with or endorsed by Anthropic.
 4. In Chrome, open **localhost:8080/setup** and paste in your keys, the
    calendar address and the sheet link. Copy the ntfy channel name shown
    there into the ntfy app on each family phone.
-5. Open **localhost:8080**, tap to start, and allow the microphone.
+5. Open **localhost:8080**, tap to start, and allow the microphone. Ask it a question
+   to make sure everything works.
 6. Tablet settings: turn on Developer options > **Stay awake**, mute
    Notifications volume, and give Termux "Acquire wakelock" from its
    notification.
@@ -74,15 +77,35 @@ product and is not affiliated with or endorsed by Anthropic.
 To update later, put the new zip in Downloads and run
 `sh ~/hey-claude-display/update.sh`.
 
+### Choose how to run it every day
+
+The display is the same page either way, and there is nothing to change in the code.
+
+**Recommended: Fully Kiosk Browser.** It fills the screen, can start by itself, and can
+keep the tablet locked to the display.
+
+1. Install Fully Kiosk Browser from Google Play or fully-kiosk.com. The microphone and
+   kiosk mode are "PLUS" features: free to try, then a one-time license for each tablet
+   ($10.99 plus tax in December 2026). Test the display with the trial before you buy.
+2. Set the Start URL to `http://localhost:8080/?autostart=1`, which skips "Tap to start".
+3. In its web content settings, turn on **Enable Microphone Access**, **Autoplay Audio** and
+   **Autoplay Videos**. Allow the microphone if Android asks.
+4. Close the display in Chrome, so two copies don't both listen and answer.
+5. Try "Hey Claude", an answer and a song. Fully doesn't share Chrome's YouTube sign-in, so
+   songs from YouTube may have ads.
+
+**Free: stay in Chrome.** Everything works. Someone has to tap "Tap to start" after the
+tablet restarts or the page reloads. Chrome's menu can also add the page to the home screen
+as an app.
+
+After an update, reload the page in whichever one you use.
+
 ### Keep it running without visits
 
 - **Start on boot:** install **Termux:Boot** from F-Droid, open it once, then run
   `mkdir -p ~/.termux/boot && cp ~/hey-claude-display/termux-boot/start-display ~/.termux/boot/`.
   Also exempt Termux from battery optimization (Settings > Apps > Termux > Battery > Unrestricted).
 - **Crash restart:** `start.sh` restarts the server if it ever stops on its own.
-- **Kiosk app:** a kiosk browser such as Fully Kiosk can lock the tablet to the display.
-  Allow the microphone and sound in its settings and open
-  `http://localhost:8080/?autostart=1` to skip "Tap to start".
 - **Alerts:** the family's phones are notified if the charger is unplugged for more than a
   minute, or if Claude or the speech-to-text service keeps failing. Notifications that
   can't be sent are retried for up to a day.
@@ -145,6 +168,7 @@ The `js` files are plain scripts that share variables, so `ask.html` must keep l
 them in the same order. There is no build step.
 
 ## The Google Sheet
+
 Make a Google Sheet with these tabs. The column names must match.
 
 | Tab | Columns |
@@ -169,8 +193,8 @@ is streamed anywhere until it hears "Hey Claude" (or the button is pressed).
 notebook. A soft match is double-checked by the speech-to-text, which makes
 the first "Hey Claude" register without letting the TV wake the display.
 
-Open **localhost:8080/?debug=1** to see wake word scores, and adjust the
-sensitivity on /setup.
+Open **localhost:8080/?debug=1** to see wake word scores and how long each answer
+took, and adjust the sensitivity on /setup.
 
 **Teaching it a voice.** The wake word model was trained on computer voices,
 so it can miss a particular person, especially an older voice. Open

@@ -58,7 +58,7 @@ async function sayParts(text, isPrompt) {
     if (speechInterrupted) return;
     const url = await pending[i];
     if (speechInterrupted) return;
-    const onStart = i === 0 && !isPrompt && window.timing
+    const onStart = DEBUG && i === 0 && !isPrompt && window.timing
       ? () => status(window.timing + ` · voice ${((performance.now() - tv) / 1000).toFixed(1)}s`) : null;
     try { if (!url) throw new Error("no audio"); await playUrl(url, onStart); }
     catch (e) { if (!speechInterrupted) await builtInVoice(parts[i]); }

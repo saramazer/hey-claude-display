@@ -54,7 +54,7 @@ async function finishQuestion() {
   const reuse = peekFor === lastVoice && peekText !== null && !peekBusy && how !== "maybe" ? peekText : null;
   const wav = reuse === null ? toWav(question) : null; question = [];
   if (how !== "followup") $("listenText").textContent = "One moment.";
-  let text = "";
+  let text = "", calledByName = false;
   try {
     let heard;
     if (reuse !== null) heard = reuse;
@@ -78,6 +78,8 @@ async function finishQuestion() {
     if (how === "maybe" && music) { musicStoppedForQuestion = true; stopMusic(true); }   // it was her after all
     if (how === "wake" && !HEARD_WAKE.test(heard)) heard = heard.replace(HEY_LIKE, "");   // "Hey Todd, ..." confirmed by the pause check
     text = justHey ? fixNames(heard.trim().replace(JUST_HEY.test(heard.trim()) ? /^.*$/ : HEY_LIKE, "").trim()) : fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
+    text = dropWakeName(text);
+    calledByName = !text && NAME_FIRST.test(heard);   // just "Hey Claude", even as a follow-up: say "Yes?"
   } catch (e) {
     status("hearing problem: " + e.message);
     await say("Sorry, I'm having trouble hearing right now. Please try again in a minute.", true);
@@ -93,7 +95,7 @@ async function finishQuestion() {
       state = "capturing";
       return;
     }
-    if ((how === "wake" || how === "maybe") && !wasPrompted) { state = "capturing"; mode = "wake"; return askYes(); }
+    if ((how === "wake" || how === "maybe" || calledByName) && !wasPrompted) { state = "capturing"; mode = "wake"; return askYes(); }
     return backToListening(how !== "followup");
   }
   $("heard").textContent = text;
@@ -133,7 +135,7 @@ async function finishQuestion() {
   $("more").textContent = "";
   show("answer"); fitAnswer(); answerShownAt = Date.now();
   window.timing = `recorded ${talkSecs}s · heard ${((t1 - t0) / 1000).toFixed(1)}s · answered ${((t2 - t1) / 1000).toFixed(1)}s`;
-  status(window.timing);
+  if (DEBUG) status(window.timing);   // timings show only with ?debug=1
   await say(forVoice(answer));
   lastUse = Date.now();   // only a real answer pauses the taking turns, not a false wake-up or a tap
   if (speechInterrupted) { speechInterrupted = false; history = []; return; }   // she cut it short and is already asking again

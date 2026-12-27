@@ -11,6 +11,9 @@
 - **Pause checks** column in the daily audio counts on the notes page.
 
 ### Changed
+- The README now recommends Fully Kiosk Browser for everyday use, with Chrome for
+  setup and as the free choice.
+- Answer timings (recorded, heard, answered, voice) show only with `?debug=1`.
 - Split ask.html into separate files; no change in behavior.
 - **Soft wake-ups keep recording** while they are being checked, so the person
   can go straight on with their question and nothing is lost.
@@ -25,6 +28,10 @@
 - **Two unanswered questions in a row:** the spoken answer could be about the
   first question. It is now always about the latest one, and text written
   before and after a family notification is combined into one answer.
+- **Spoken times:** "7:26" no longer has a pause in the middle, and is never read as
+  a number like "seven hundred and twenty six".
+- When the speech-to-text writes "Claude" as "God" or "Todd", the name is dropped from
+  the question. Saying just "Hey Claude" during a follow-up gets "Yes?"
 - Saying "stop" when no music is playing no longer gets a reply about music.
 - Backspace and typing work in the name box on the "learn a voice" screen.
 - Spelling fixes also match words split by periods or dashes.

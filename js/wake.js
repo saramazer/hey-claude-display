@@ -5,6 +5,12 @@ const JUST_HEY = /^\W*(hey|hi|hay|a)\b[\s,.!?-]*(\w+[.!?]?)?\W*$/i;
 // "Hey Todd, when is my..." : "Hey" plus a short word that starts like "Claude", then the question.
 const HEY_LIKE = /^\W*(hey|hi|hay)\b[\s,.!?-]*[ckgtd][a-z']{1,6}\b[\s,.!?]*/i;
 const wakeHeard = t => HEARD_WAKE.test(t) || JUST_HEY.test((t || "").trim()) || HEY_LIKE.test(t || "");
+// The speech-to-text often writes "Claude" as "God" or "Todd". The name is dropped from the start of a
+// question however she asked it, and put right in "Thank you, Todd". "God Bless America" is left alone.
+const NAME_FIRST = /^\W*(?:(?:hey|hi|hay|okay|ok)\b[\s,.!?-]*)+(?:claude|claud|cloud|clod|clawed|clyde|jarvis|god|todd|tod)\b(?![\x27\u2019]|\s+(?:bless|only|save)\b)[\s,.!?-]*/i;
+const NAME_ONLY = /^\W*(?:god|todd|tod)\s*[,.!?]+\s*/i;
+const NAME_LAST = /\b(thanks|thank you|goodbye|bye|good ?night|good morning)([\s,]+)(?:god|todd|tod)\b(?=\W*$)/i;
+const dropWakeName = t => t.replace(NAME_FIRST.test(t) ? NAME_FIRST : NAME_ONLY, "").replace(NAME_LAST, "$1$2Claude").trim();
 const WAKE_TEXT = /^\W*((hey|hi|a|okay|ok)[\s,]+)?(jarvis|jervis|travis|service|claude|cloud|clod)\b[\s,.!?]*/i;
 // ---------------------------------------------------------------- wake word
 let melSess, embSess, wakeSess;
