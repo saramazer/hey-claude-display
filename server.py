@@ -726,8 +726,8 @@ class Handler(BaseHTTPRequestHandler):
                                    f'on the Music tab.', datetime.now(ZoneInfo(self.cfg["timezone"])))
                 self.send_json(200, {"ok": True})
             elif path == "/api/speak":
-                text = json.loads(self.body() or b"{}").get("text", "")
-                audio, ctype = assistant.speak(text, self.cfg)
+                req = json.loads(self.body() or b"{}")
+                audio, ctype = assistant.speak(req.get("text", ""), self.cfg, bool(req.get("check")))
                 self.send(200, audio, ctype)
             else:
                 self.send(404, b"Not found", "text/plain")

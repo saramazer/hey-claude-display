@@ -122,10 +122,6 @@ document.addEventListener("click", goFullScreen, true);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 $("start").addEventListener("click", e => { e.stopPropagation(); startDisplay(); }, true);
-// A kiosk app that allows sound and the microphone without a tap can open
-// localhost:8080/?autostart=1 to skip "Tap to start". If the browser still
-// wants a tap, the start screen stays up.
-if (new URLSearchParams(location.search).has("autostart")) setTimeout(() => startDisplay(), 1500);
 async function startDisplay() {
   if (state !== "off") return;
   $("start").querySelector(".big").textContent = "Starting...";

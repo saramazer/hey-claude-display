@@ -57,27 +57,37 @@ const forScreen = t => t.replace(TAGS, "").replace(/<\/?digits>/g, "").trim();
 // Words the voice says wrong, spelled the way they sound. The screen keeps the real spelling.
 // Set in config.json as "say_like", for example {"Nguyen": "Win"}.
 let SAY_LIKE = {};
+// The voice sometimes swallows a repeated digit ("two, two" becomes "two") even with the commas. So the
+// repeat is marked here, and speech.js makes it a separate recording.
+const OWN_CLIP = "\u2063";
+// Codes of four or more digits with a repeat also get capitals ("One, Two, Two, Four"), which the voice says more reliably.
+const spellDigits = words => {
+  const caps = words.length > 3 && words.some((x, i) => i && x === words[i - 1]);
+  return words.map((x, i) => (i ? ", " + (x === words[i - 1] ? OWN_CLIP : "") : "") + (caps ? x[0].toUpperCase() + x.slice(1) : x)).join("");
+};
 const sayLike = t => Object.entries(SAY_LIKE).reduce(
   (x, [w, sound]) => x.replace(new RegExp("\\b" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), sound), t)
   // Digits already split up, like "1, 2, 0, 4", become words too. Otherwise the voice
   // can read "2 may" as "May second".
-  .replace(/\b\d(?:\s*,\s*\d)+\b/g, m => m.split(/\s*,\s*/).map(n => DIGIT_WORDS[n]).join(", "));
+  .replace(/\b\d(?:\s*,\s*\d)+\b/g, m => spellDigits(m.split(/\s*,\s*/).map(n => DIGIT_WORDS[n])));
 // Times are spelled the way people say them, because the voice pauses at the colon in "7:26":
-// "seven, twenty six", "seven oh five", "seven o'clock", "seven PM". 24-hour times become AM or PM.
-// Keep the comma: without it the voice sometimes says 7:53 as "seven hundred and fifty three".
+// "seven twenty-six", "seven oh five", "seven o'clock", "seven PM". 24-hour times become AM or PM.
+// The fifties get capitals on purpose ("Seven Fifty Three"): "seven fifty-three" is sometimes spoken as "seven hundred and fifty three".
+// A comma or colon adds a pause. This never touches anything inside <digits>.
 // The period in "p.m." is kept only when it also ends the sentence.
 const TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
 const TENS = ["", "", "twenty", "thirty", "forty", "fifty"];
-const numberWord = n => n < 10 ? DIGIT_WORDS[n] : n < 20 ? TEENS[n - 10] : TENS[Math.floor(n / 10)] + (n % 10 ? " " + DIGIT_WORDS[n % 10] : "");
+const numberWord = n => n < 10 ? DIGIT_WORDS[n] : n < 20 ? TEENS[n - 10] : TENS[Math.floor(n / 10)] + (n % 10 ? "-" + DIGIT_WORDS[n % 10] : "");
 const sayTimes = t => t.replace(/(?<![\w:.\/]|<digits>[^<]*)(\d{1,2}):(\d{2})(?![\d:_]|\.\d|(?![ap]m\b|[ap]\.\s?m\b)[a-z])(?:\s*([ap])(?:m\b|\.\s?m\b(\.)?))?/gi,
   (all, hh, mm, ap, dot, at) => {
     const h = Number(hh), m = Number(mm);
     if (h > 23 || m > 59) return all;
     const half = ap ? ap.toUpperCase() + "M" : h > 12 ? "PM" : h === 0 ? "AM" : "";
-    const minutes = m === 0 ? (half ? "" : " o'clock") : m < 10 ? " oh " + DIGIT_WORDS[m] : ", " + numberWord(m);
+    const minutes = m === 0 ? (half ? "" : " o'clock") : m < 10 ? " oh " + DIGIT_WORDS[m] : " " + numberWord(m);
     const ends = dot && /^["'”’)\]]*(\s*$|\s*<(?!\/?digits)|\s+["'“‘(]*[A-Z])/.test(t.slice(at + all.length));
-    return numberWord(h % 12 || 12) + minutes + (half ? " " + half : "") + (ends ? "." : "");
+    const said = numberWord(h % 12 || 12) + minutes;
+    return (m < 50 ? said : said.replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase())) + (half ? " " + half : "") + (ends ? "." : "");
   });
 const forVoice = t => sayLike(sayTimes(t)).replace(TAGS, "").replace(/<digits>\s*([0-9 ()-]+?)\s*<\/digits>/g,
-  (m, d) => d.split(/[\s()-]+/).filter(Boolean).map(g => g.split("").map(n => DIGIT_WORDS[n] || n).join(", ")).join("... "))
+  (m, d) => d.split(/[\s()-]+/).filter(Boolean).map(g => spellDigits(g.split("").map(n => DIGIT_WORDS[n] || n))).join("... "))
   .replace(/<\/?digits>/g, "");

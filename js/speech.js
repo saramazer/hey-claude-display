@@ -12,9 +12,17 @@ function sentences(text) {
   }
   return out;
 }
-async function clip(textPart) {
+// The recordings to make for an answer. A repeated digit gets its own recording, and check asks the
+// server to listen to it first. The server finds times and other spelled-out numbers by itself.
+function voiceParts(text, max) {
+  return sentences(text).slice(0, max).flatMap(p => {
+    const bits = p.split(OWN_CLIP).map(x => x.trim()).filter(Boolean);
+    return bits.map(b => ({ text: b, check: bits.length > 1 }));
+  });
+}
+async function clip(textPart, check) {
   const r = await fetch("/api/speak", { method: "POST", headers: { "Content-Type": "application/json" },
-                                         body: JSON.stringify({ text: textPart }), signal: withTimeout(20000) });
+                                         body: JSON.stringify({ text: textPart, check }), signal: withTimeout(20000) });
   if (!r.ok) throw new Error("voice " + r.status);
   return URL.createObjectURL(await r.blob());
 }
@@ -50,10 +58,10 @@ async function sayParts(text, isPrompt) {
     try { await playUrl(yesAudio); } catch (e) { await builtInVoice(text); }
     await sleep(300); return;
   }
-  const parts = sentences(text).slice(0, isPrompt ? 99 : MAX_SPOKEN_SENTENCES);
+  const parts = voiceParts(text, isPrompt ? 99 : MAX_SPOKEN_SENTENCES);
   const tv = performance.now();
   // Ask for every sentence's audio now; play them in order as each is ready.
-  const pending = parts.map(p => clip(p).catch(() => null));
+  const pending = parts.map(p => clip(p.text, p.check).catch(() => null));
   for (let i = 0; i < parts.length; i++) {
     if (speechInterrupted) return;
     const url = await pending[i];
@@ -61,7 +69,7 @@ async function sayParts(text, isPrompt) {
     const onStart = DEBUG && i === 0 && !isPrompt && window.timing
       ? () => status(window.timing + ` · voice ${((performance.now() - tv) / 1000).toFixed(1)}s`) : null;
     try { if (!url) throw new Error("no audio"); await playUrl(url, onStart); }
-    catch (e) { if (!speechInterrupted) await builtInVoice(parts[i]); }
+    catch (e) { if (!speechInterrupted) await builtInVoice(parts[i].text); }
     if (url) URL.revokeObjectURL(url);
   }
   if (!speechInterrupted) await sleep(300);   // let the room go quiet before listening again

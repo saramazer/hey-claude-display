@@ -35,8 +35,7 @@ product and is not affiliated with or endorsed by Anthropic.
 ## What you need
 
 - An Android tablet. Built and tested on a Samsung Galaxy Tab A11+.
-- A browser: Chrome (free) to set up and test. For everyday use we recommend the
-  **Fully Kiosk Browser** app, which needs a paid license (see below).
+- The **Chrome** browser (free).
 - A tablet stand and a 25W USB-C charger. The screen stays on only while charging.
 - Optional: a big USB "button" that acts as a keyboard key, plus a USB-C
   OTG adapter **with PD charging pass-through**, so the tablet can charge
@@ -77,28 +76,12 @@ product and is not affiliated with or endorsed by Anthropic.
 To update later, put the new zip in Downloads and run
 `sh ~/hey-claude-display/update.sh`.
 
-### Choose how to run it every day
+### Run it every day in Chrome
 
-The display is the same page either way, and there is nothing to change in the code.
-
-**Recommended: Fully Kiosk Browser.** It fills the screen, can start by itself, and can
-keep the tablet locked to the display.
-
-1. Install Fully Kiosk Browser from Google Play or fully-kiosk.com. The microphone and
-   kiosk mode are "PLUS" features: free to try, then a one-time license for each tablet
-   ($10.99 plus tax in December 2026). Test the display with the trial before you buy.
-2. Set the Start URL to `http://localhost:8080/?autostart=1`, which skips "Tap to start".
-3. In its web content settings, turn on **Enable Microphone Access**, **Autoplay Audio** and
-   **Autoplay Videos**. Allow the microphone if Android asks.
-4. Close the display in Chrome, so two copies don't both listen and answer.
-5. Try "Hey Claude", an answer and a song. Fully doesn't share Chrome's YouTube sign-in, so
-   songs from YouTube may have ads.
-
-**Free: stay in Chrome.** Everything works. Someone has to tap "Tap to start" after the
-tablet restarts or the page reloads. Chrome's menu can also add the page to the home screen
-as an app.
-
-After an update, reload the page in whichever one you use.
+Open **localhost:8080** in Chrome and tap "Tap to start". Chrome's menu can also add the page
+to the home screen as an app. Someone has to tap "Tap to start" again after the tablet restarts
+or the page reloads. After an update, reload the page. Keep only one copy open, so two don't both
+listen and answer.
 
 ### Keep it running without visits
 
@@ -219,7 +202,8 @@ many people as you like. Learned voices are saved only on the tablet, in
   sends more of these short checks.
 - **The question's text** (not the audio) goes to **Claude** for an answer, together with the
   family's sheet and the next few months of the calendar.
-- **The answer's text** goes to **Deepgram** to be spoken aloud.
+- **The answer's text** goes to **Deepgram** to be spoken aloud. If it has a time, code or phone
+  number, the recording Deepgram made is sent back to it to check that the numbers are right.
 - **Notifications** go through **ntfy** to the family's phones.
 - **Weather (only if you turn it on):** the latitude and longitude in `config.json`, rounded to
   two decimals, go to **Open-Meteo**. Nothing about the person or the question is sent.

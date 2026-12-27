@@ -11,8 +11,6 @@
 - **Pause checks** column in the daily audio counts on the notes page.
 
 ### Changed
-- The README now recommends Fully Kiosk Browser for everyday use, with Chrome for
-  setup and as the free choice.
 - Answer timings (recorded, heard, answered, voice) show only with `?debug=1`.
 - Split ask.html into separate files; no change in behavior.
 - **Soft wake-ups keep recording** while they are being checked, so the person
@@ -24,7 +22,17 @@
 - Slow-changing facts, like who the president is, are answered directly.
 - `?debug=1` keeps the last five messages on screen.
 
+### Removed
+- `?autostart=1`. The display is meant for Chrome, which needs a tap to start.
+
 ### Fixed
+- **Spoken numbers are checked before they are played.** The voice sometimes dropped a digit
+  of a room number or phone number, or read 7:53 as "seven hundred and fifty three". A
+  recording with a time, code or phone number is now transcribed first and made again if it
+  is wrong. This uses a little more Deepgram credit.
+- **Similar numbers aren't mixed up:** a sheet answer like "1204 reminds you of your watch
+  code of 2204" is no longer taken to mean they are the same number.
+- Claude no longer corrects itself or explains its answer out loud.
 - **Two unanswered questions in a row:** the spoken answer could be about the
   first question. It is now always about the latest one, and text written
   before and after a family notification is combined into one answer.

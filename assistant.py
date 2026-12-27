@@ -7,12 +7,16 @@
 Keys live in secrets.json on the tablet, set through the /setup page.
 Uses only the Python standard library.
 """
+import array
+import io
 import json
 import os
 import re
 import secrets as _random
 import threading
 import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
 
 import weather
 import urllib.error
@@ -144,13 +148,138 @@ def transcribe(wav_bytes, cfg):
 
 # ------------------------------------------------------------------ speaking
 
-def speak(text, cfg):
+def speak(text, cfg, check=False):
+    if check or needs_check(text):
+        return speak_checked(text, cfg)
     voice = cfg.get("deepgram_voice", ASSISTANT_DEFAULTS["deepgram_voice"])
     url = f"https://api.deepgram.com/v1/speak?model={voice}&encoding=mp3"
     body, ctype = _post(url, {"Authorization": "Token " + _key("deepgram_key"),
                               "Content-Type": "application/json"},
                         json.dumps({"text": text}).encode("utf-8"))
     return body, (ctype or "audio/mpeg")
+
+
+# The voice varies from one recording to the next: about 1 in 10 dropped the last digit of a room
+# number, and some said "seven hundred" for 7:53. So a recording with a time, code or phone number is
+# transcribed before it is played, and made again if the numbers are wrong or a time has a pause in it.
+NUMBER_WORDS = set("zero oh one two three four five six seven eight nine ten eleven twelve thirteen "
+                   "fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty "
+                   "hundred thousand".split())
+SOUNDS_LIKE = {"two": {"two", "to", "too"}, "four": {"four", "for"}, "eight": {"eight", "ate"},
+               "one": {"one", "won"}, "zero": {"zero", "oh", "o"}, "oh": {"zero", "oh", "o"}}
+AFTER_TIME = {"am", "pm", "a", "p", "oclock"}
+VOICE_RATE = 24000
+MAX_PAUSE = 0.13     # seconds of silence allowed inside a time (0.15 is noticeable)
+_checked = {}        # recordings that passed, so a room number is ready at once next time
+
+
+def number_runs(text):
+    """The spelled-out numbers in a text: [(words, is_time, number_before, number_after)]."""
+    tokens = re.findall(r"[a-z]+|\d+|[,.;:!?]+", re.sub(r"['\u2019]", "", text.lower()).replace("-", " "))
+    runs, i = [], 0
+    while i < len(tokens):
+        if tokens[i] not in NUMBER_WORDS or tokens[i] == "oh":
+            i += 1
+            continue
+        words, start, commas = [], i, False
+        while i < len(tokens) and (tokens[i] in NUMBER_WORDS or not tokens[i][0].isalnum()):
+            if tokens[i] in NUMBER_WORDS:
+                words.append(tokens[i])
+            elif i + 1 < len(tokens) and tokens[i + 1] in NUMBER_WORDS:
+                commas = True
+            i += 1
+        near = [t for t in tokens[:start] if t[0].isalnum()][-1:] + [""]
+        after = tokens[i] if i < len(tokens) else ""
+        is_time = not commas and (len(words) > 1 or after in ("am", "pm", "oclock"))
+        runs.append((words, is_time, near[0].isdigit(), after.isdigit()))
+    return runs
+
+
+def needs_check(text):
+    return any(len(words) > 1 or is_time for words, is_time, _, _ in number_runs(text))
+
+
+def check_recording(text, pcm, heard):
+    """heard: the words Deepgram heard, with times. Returns (numbers are right, longest pause in a time)."""
+    words = [re.sub(r"\W", "", w["word"].lower()) for w in heard]
+    level = [sum(map(abs, pcm[k:k + VOICE_RATE // 100])) for k in range(0, len(pcm), VOICE_RATE // 100)]
+    quiet, pause, at = max(level or [0]) * 0.04, 0, 0
+    for run, is_time, digit_before, digit_after in number_runs(text):
+        n = len(run)
+        for i in range(at, len(words) - n + 1):
+            if (all(words[i + k] in SOUNDS_LIKE.get(w, {w}) for k, w in enumerate(run))
+                    and (digit_before or i == 0 or words[i - 1] not in NUMBER_WORDS)
+                    and (digit_after or i + n == len(words) or words[i + n] not in NUMBER_WORDS)):
+                break
+        else:
+            return False, 0
+        at = i + n
+        if is_time:
+            last = at
+            while last < len(words) and words[last] in AFTER_TIME | {"m"}:
+                last += 1
+            end = heard[last - 1]["end"]       # through "AM" or "PM"
+            count = 0
+            for v in level[int(heard[i]["start"] * 100) + 5:int(end * 100)]:
+                count = count + 1 if v < quiet else 0
+                pause = max(pause, count / 100)
+    return True, pause
+
+
+def _checked_take(text, cfg):
+    """One recording: (wav, numbers are right or None if it couldn't be checked, pause)."""
+    voice = cfg.get("deepgram_voice", ASSISTANT_DEFAULTS["deepgram_voice"])
+    key = {"Authorization": "Token " + _key("deepgram_key")}
+    body, _ = _post(f"https://api.deepgram.com/v1/speak?model={voice}&encoding=linear16"
+                    f"&sample_rate={VOICE_RATE}&container=none", {**key, "Content-Type": "application/json"},
+                    json.dumps({"text": text}).encode("utf-8"), timeout=10)
+    pcm = array.array("h", body[:len(body) // 2 * 2])
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(VOICE_RATE)
+        w.writeframes(pcm.tobytes())
+    wav = out.getvalue()
+    try:
+        body, _ = _post("https://api.deepgram.com/v1/listen?model=nova-3&language=en-US"
+                        "&smart_format=false&numerals=false", {**key, "Content-Type": "audio/wav"}, wav, timeout=6)
+        heard = json.loads(body)["results"]["channels"][0]["alternatives"][0]["words"]
+        return (wav, *check_recording(text, pcm, heard))
+    except Exception as e:
+        print("Could not check a recording:", e)
+        return wav, None, 0
+
+
+def speak_checked(text, cfg):
+    if text in _checked:
+        return _checked[text], "audio/wav"
+    good, unchecked, error, started = [], None, None, time.time()
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(3):      # two recordings at a time, up to six
+            for job in [pool.submit(_checked_take, text, cfg) for _ in range(2)]:
+                try:
+                    wav, right, pause = job.result()
+                except Exception as e:
+                    error = e
+                    continue
+                if right:
+                    good.append((pause, wav))
+                elif right is None:
+                    unchecked = wav
+            if (good and min(good)[0] <= MAX_PAUSE) or unchecked or time.time() - started > 8:
+                break
+    if good:
+        pause, wav = min(good)
+        if pause <= MAX_PAUSE:
+            if len(_checked) >= 60:
+                _checked.pop(next(iter(_checked)), None)
+            _checked[text] = wav
+        return wav, "audio/wav"
+    if unchecked:               # the checking service is down: better to answer than stay silent
+        return unchecked, "audio/wav"
+    # The page then uses the tablet's own voice, which reads the same words.
+    raise error or RuntimeError("the numbers were spoken wrong every time")
 
 
 def speak_stream(text, cfg):
@@ -267,6 +396,8 @@ rules say to, or when there is no answer on file.
 - Write room numbers, codes and phone numbers as plain digits inside <digits> tags, like \
 <digits>1204</digits> or <digits>555-201-4639</digits>. The screen shows them as written and the voice \
 reads them one digit at a time. Do not use the tags for times, dates or years.
+- When she asks about one of her numbers, first say what that number is for (like "That's your room \
+number"). If it is easy to confuse with another, then say what the other one is for, with its own number.
 
 Music and screens. The display can play the family's songs and switch screens. Do these by adding a \
 tag at the end of your reply. The tags are never shown or spoken.
@@ -443,6 +574,36 @@ def combine_replies(parts):
     return " ".join(out + list(tags.values()))
 
 
+def tag_numbers(text, known=()):
+    """Tags every code Claude left plain, so a room number is never read as "three thousand".
+    known: the codes in the family's sheet. Also catches "1, 2, 0, 4"."""
+    for n in {*known, *re.findall(r"<digits>\s*(\d{3,})\s*</digits>", text)}:
+        text = re.sub(r"(<digits>.*?</digits>)|(?<![\d.,:$-])(?<!\d, )(?:" + n + "|" + ", ?".join(n)
+                      + r")(?![\d:%-]|[.,]\d|, \d)", lambda m: m.group(1) or f"<digits>{n}</digits>", text)
+    return text
+
+def tag_codes(text):
+    """Tags four-digit codes (not years, times or prices) in what Claude reads. When it saw a plain
+    1204 it copied it, then corrected itself out loud to add the tags."""
+    return re.sub(r"(<digits>.*?</digits>)|(?<![\w.,:$/-])(?!(?:19|20)\d\d)(\d{4})(?![\w:%/-]|[.,]\d)",
+                  lambda m: m.group(1) or f"<digits>{m.group(2)}</digits>", text)
+
+
+# Claude correcting itself out loud, or talking about how it writes its answer.
+SELF_FIX = re.compile(r"\n\s*(?:wait|actually|correction)\b|\blet me (?:fix|correct|rephrase|say that|put that)\b"
+                      r"|\bneed to correct\b|\bcorrection (?:to|aside)\b|\bdigits?\b|\bher question\b|\bQ&A\b|\bI should (?:begin|say|write|use)\b|\bI (?:began|started) with\b", re.I)
+
+
+def not_the_same(text):
+    """In the sheet, "1204 reminds you of your watch code" means she mixes the two up. Claude sometimes
+    read it as "1204 is your watch code", so it is told plainly. The sheet itself isn't changed."""
+    return re.sub(r"(<digits>\d+</digits>) reminds you of ", r"\1 is a different number, not to be confused with ", text)
+
+
+def corrects_itself(text):
+    return bool(SELF_FIX.search(re.sub(r"</?digits>", "", text)))
+
+
 def ask(history, cfg, calendar=None, playing=""):
     """history: list of {"role": "user"|"assistant", "content": str}.
     playing: the song paused while she talks, if any."""
@@ -450,12 +611,16 @@ def ask(history, cfg, calendar=None, playing=""):
     headers = {"x-api-key": _key("anthropic_key"),
                "anthropic-version": "2023-06-01",
                "content-type": "application/json"}
-    messages = [{"role": m["role"], "content": m["content"]} for m in history[-12:]]
-    question = messages[-1]["content"] if messages else ""
+    messages = [{"role": m["role"], "content": tag_codes(m["content"])} for m in history[-12:]]
+    question = history[-1]["content"] if history else ""
     add_note("question", question, now)
     notified = False
     parts = []             # what Claude wrote in each round, before and after tool calls
-    for _ in range(3):
+    system = not_the_same(tag_codes(system_prompt(cfg, now, calendar)))
+    codes = set(re.findall(r"<digits>(\d{4})</digits>", system))
+    asked_again, rounds = False, 3
+    while rounds:
+        rounds -= 1
         payload = {"model": cfg.get("claude_model", ASSISTANT_DEFAULTS["claude_model"]),
                    # Thinking counts toward max_tokens, so leave plenty of room.
                    # Low effort keeps these quick lookups fast.
@@ -464,7 +629,7 @@ def ask(history, cfg, calendar=None, playing=""):
                    # The long, rarely changing part is cached by the API, so each question
                    # doesn't make Claude reread the whole sheet. The time goes last.
                    "system": [
-                       {"type": "text", "text": system_prompt(cfg, now, calendar),
+                       {"type": "text", "text": system,
                         "cache_control": {"type": "ephemeral"}},
                        {"type": "text", "text": "Right now it is " + now.strftime('%A, %B ') + str(now.day)
                         + f", {now.year}, at " + now.strftime('%I:%M %p').lstrip('0') + "."
@@ -487,6 +652,15 @@ def ask(history, cfg, calendar=None, playing=""):
                 text = combine_replies(parts)
             elif parts:
                 text = parts[0]
+            text = tag_numbers(text, codes)
+            if corrects_itself(text) and not notified and not asked_again:
+                asked_again = True
+                rounds += 1
+                parts.clear()
+                continue
+            if corrects_itself(text) and "\n" in text:      # still does it: keep only the clean paragraphs
+                text = "\n\n".join(p for p in re.split(r"\n\s*\n", text)
+                                   if not corrects_itself("\n" + p)).strip() or text
             if not text:
                 print("Claude gave no answer. stop_reason:", resp.get("stop_reason"),
                       "blocks:", [b.get("type") for b in resp.get("content", [])])
@@ -508,4 +682,4 @@ def ask(history, cfg, calendar=None, playing=""):
                             "content": "Saved. Now finish your reply to her latest question only, in one "
                                        "short sentence. Don't mention earlier questions."})
         messages.append({"role": "user", "content": results})
-    return combine_replies(parts) or f"I'm not sure. I'll ask {family_or()}."
+    return tag_numbers(combine_replies(parts), codes) or f"I'm not sure. I'll ask {family_or()}."
