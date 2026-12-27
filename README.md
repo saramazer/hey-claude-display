@@ -180,11 +180,12 @@ Everything personal lives in `config.json`, not in the code:
 | `wake_confirm_threshold` | The soft wake level (default 0.15). Lower catches more attempts but sends more short clips |
 | `answer_after_seconds` | How long to wait after a question that sounds finished (default 1) |
 | `patience_seconds` | How long to wait after one that sounds unfinished (default 3). Raise it if the person needs more time |
+| `followup_seconds` | How long to listen for a follow-up after an answer, without the wake word (default 4). `0` turns it off |
+| `calendar_hold_seconds` | How long the calendar stays up when the person asks for it (default 45) |
 | `auto_reload` | Experimental, default `false`. `true` lets the page reload itself after an update. See "Reload without a tap" |
 | `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
-Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`,
-`calendar_hold_seconds`) and wake word levels (`wake_threshold`,
+Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`) and wake word levels (`wake_threshold`,
 `wake_confirm_threshold`) have sensible defaults in `server.py`.
 
 ## What's in this folder
@@ -277,7 +278,7 @@ many people as you like. Learned voices are saved only on the tablet, in
 
 - **While waiting:** nothing. The wake word runs on the tablet itself.
 - **When it thinks it heard "Hey Claude"** (or a learned voice), or when the button is pressed:
-  about one second before that moment plus what follows, until about one to three seconds of
+  about two seconds before that moment plus what follows, until about one to three seconds of
   silence (20 seconds at most), is sent to **Deepgram** to be turned into text.
 - **Pause checks:** when the person pauses, the question so far is sent to **Deepgram** to tell
   whether they have finished. If they keep talking, the longer recording is sent again.
@@ -287,7 +288,8 @@ many people as you like. Learned voices are saved only on the tablet, in
   nobody is notified. Lowering `wake_confirm_threshold` catches more real attempts but
   sends more of these short checks.
 - **The question's text** (not the audio) goes to **Claude** for an answer, together with the
-  family's sheet and the next few months of the calendar.
+  family's sheet and part of the calendar, with full addresses: the next 14 days, then medical visits and the
+  next one of each other event, up to about four months ahead.
 - **The answer's text** goes to **Deepgram** to be spoken aloud. If it has a time, code or phone
   number, the recording Deepgram made is sent back to it to check that the numbers are right.
 - **Notifications** go through **ntfy** to the family's phones.

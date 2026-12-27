@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import assistant
 import sheet
+import weather
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -46,7 +47,8 @@ DEFAULTS = {
     "fade_seconds": 2.5,
     "pause_rotation_after_use_seconds": 30,
     "auto_reload": False,               # True = the display page reloads itself after an update
-    "calendar_hold_seconds": 180,       # "show me the calendar" keeps it up this long
+    "calendar_hold_seconds": 45,        # "show me the calendar" keeps it up this long
+    "followup_seconds": 4.0,            # after an answer, listen this long for a follow-up without "Hey Claude" (0 = off)
     "claude_daily_alert": 5.0,          # tell the family when a day's questions cost more than this (0 = never)
     "deepgram_low_balance": 10.0,       # tell the family when less than this many dollars is left
     **assistant.ASSISTANT_DEFAULTS,
@@ -285,6 +287,43 @@ def short_place(location):
     return location.split(",")[0].strip() if location else ""
 
 
+def full_place(location):
+    """The whole address, for Claude: only the country at the end is left out."""
+    text = re.sub(r"\s*\n\s*", ", ", location or "").strip()
+    return re.sub(r",\s*(USA|United States)\.?$", "", text).strip()
+
+
+# Titles don't always say "doctor", so this also looks for the usual specialties and for a plain "appointment".
+# The state "MD" in an address doesn't count, only the title and the notes are checked.
+MEDICAL = re.compile(r"\bdrs?\b|\bdoctor|\bappointments?\b|\bdent(al|ist)|\bperiodon|\borthodon|\bendodon|\boral surg|\bd\.?d\.?s\b|\bd\.?m\.?d\b|,\s*m\.?d\b|"
+                     r"\bphysician|\bnurse|\bclinic|\bhospital|\bsurg|\btherap|\bcardio|\bgyne|\bderm|\bneuro|\bopto|\bophthal|\beye (exam|doctor)|"
+                     r"\baudio|\bhearing (aid|test)|\bpodia|\bpulmon|\boncolog|\burolog|\brheum|\bgastro|\bendocrin|\bgeriatr|\bprimary care|"
+                     r"\bx-?ray|\bmri\b|\bct scan|\bmammogram|\bcolonoscopy|\bultrasound|\bblood (test|work|draw)|\blab(s|work)?\b|\bvaccin|"
+                     r"\bflu shot|\bbooster|\bcheck-?up|\bphysical\b|\binfusion|\binjection|\bbiops", re.I)
+
+
+def is_medical(event):
+    return bool(MEDICAL.search(event["title"] + "\n" + event["note"]))
+
+
+def for_claude(events, today, full_days=14, limit=25):
+    """The next two weeks in full. After that, medical appointments, plus the next one of anything that
+    isn't in those two weeks (like a hair color every 5 weeks). Medical ones are never cut by the limit first."""
+    last = today + timedelta(days=full_days)
+    soon = [e for e in events if e["date"] <= last]
+    later = [e for e in events if e["date"] > last]
+    seen = {e["title"].lower() for e in soon}
+    medical, other = [], []
+    for e in later:
+        if is_medical(e):
+            medical.append(e)
+        elif e["title"].lower() not in seen:
+            seen.add(e["title"].lower())
+            other.append(e)
+    ranked = [e for e in soon if is_medical(e)] + medical + [e for e in soon if not is_medical(e)] + other
+    keep = {id(e) for e in ranked[:limit]}
+    return [e for e in events if id(e) in keep]
+
 def first_line(text):
     for line in text.split("\n"):
         line = re.sub(r"<[^>]+>", "", line).strip()
@@ -345,6 +384,9 @@ def build_week(text, cfg, now=None):
             "time_label": time_label,
             "title": ev["summary"] or "Appointment",
             "detail": detail,
+            "full_detail": " ".join(x for x in [f"At {full_place(ev['location'])}." if place else "", note] if x),
+            "note": note,
+            "date": d,
             "is_today": d == today,
         })
     return out
@@ -417,7 +459,8 @@ class Calendar:
         if demo:
             text = demo_ics(self.cfg["timezone"])
         events = build_week(text, self.cfg) if text else []
-        return {"events": events, "demo": demo,
+        shown = [{k: e[k] for k in ("day_label", "date_label", "time_label", "title", "detail", "is_today")} for e in events]
+        return {"events": shown, "demo": demo,
                 "have_calendar": bool(text), "error": error}
 
     def events(self, days=30, limit=25):
@@ -437,10 +480,10 @@ class Calendar:
         if not text:
             return []
         out = []
-        for e in self.events(days, limit):
+        for e in for_claude(self.events(days, 1000) or [], datetime.now(ZoneInfo(self.cfg["timezone"])).date(), limit=limit):
             day = {"TODAY": "Today", "Tomorrow": "Tomorrow"}.get(e["day_label"], e["day_label"])
             when = f"{day}, {e['date_label']}" + ("" if e["time_label"] == "All day" else f" at {e['time_label']}")
-            out.append(f"{when}: {e['title']}." + (f" {e['detail']}" if e["detail"] else ""))
+            out.append(f"{when}: {e['title']}." + (f" {e['full_detail']}" if e["full_detail"] else ""))
         return out
 
     def status(self):
@@ -472,6 +515,11 @@ def log_audio(trigger, seconds, false_alarm):
             f.write(json.dumps(entry) + "\n")
     except OSError:
         pass
+
+
+def log_time(text):
+    """How long each step took, for server.log. Never what was said."""
+    print(datetime.now(ZoneInfo(TZNAME)).strftime("%m-%d %H:%M:%S"), text)
 
 
 DEBUG_AUDIO = HERE / "debug-audio"    # the last few recordings made with ?debug=1; private, never in the zip
@@ -572,12 +620,15 @@ class Handler(BaseHTTPRequestHandler):
     calendar = None
 
     def send(self, code, body, ctype, cache="no-store"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:      # the page went away, for example because it reloaded
+            self.close_connection = True
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -616,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "rotate_seconds", "fade_seconds",
                     "pause_rotation_after_use_seconds", "calendar_hold_seconds",
-                    "answer_after_seconds", "patience_seconds"]
+                    "answer_after_seconds", "patience_seconds", "followup_seconds"]
             vals = {k: self.cfg.get(k, DEFAULTS.get(k, 0.5)) for k in keys}
             saved = assistant.load_secrets().get("wake_threshold", "")
             if saved:
@@ -733,7 +784,7 @@ class Handler(BaseHTTPRequestHandler):
                 assistant.notify_phones("power", msg)
                 self.send_json(200, {"ok": True})
             elif path == "/api/transcribe":
-                wav = self.body()
+                wav, began = self.body(), time.time()
                 try:
                     text = assistant.transcribe(wav, self.cfg)
                     assistant.service_result("The speech-to-text service (Deepgram)", True)
@@ -741,7 +792,8 @@ class Handler(BaseHTTPRequestHandler):
                     told = assistant.service_result("The speech-to-text service (Deepgram)", False, e)
                     print("Error on", path, ":", e)
                     return self.send_json(500, {"error": str(e), "told": told})
-                trigger = (self.headers.get("X-Trigger") or "unknown")[:20]
+                trigger = re.sub(r"\W", "", self.headers.get("X-Trigger") or "unknown")[:20]
+                log_time(f"speech-to-text {time.time() - began:.1f} s ({trigger}, {max(0, len(wav) - 44) / 32000:.1f} s of sound)")
                 false_alarm = trigger == "maybe" and not re.search(
                     r"\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b", text or "", re.I)
                 log_audio(trigger, max(0, len(wav) - 44) / 32000, false_alarm)
@@ -753,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
                 days = int(self.cfg.get("calendar_days_for_answers", 120))
                 try:
                     answer = assistant.ask(req.get("history", []), self.cfg,
-                                           self.calendar.upcoming(days=days, limit=40), req.get("playing", ""))
+                                           self.calendar.upcoming(days=days), req.get("playing", ""))
                     assistant.service_result("Claude", True)
                 except Exception as e:
                     told = assistant.service_result("Claude", False, e)
@@ -773,6 +825,12 @@ class Handler(BaseHTTPRequestHandler):
                     assistant.add_note("song problem", f'{song["title"]}: {song["problem"]}',
                                        datetime.now(ZoneInfo(self.cfg["timezone"])))
                 self.send_json(200, {"answer": answer, "song": song})
+            elif path == "/api/timing":     # from the page, once the first words of an answer are heard
+                t = json.loads(self.body() or b"{}")
+                n = {k: float(t.get(k) or 0) for k in ("pause", "heard", "answered", "voice", "total")}
+                log_time(f"ANSWER {n['total']:.1f} s after she stopped talking: waiting for a pause {n['pause']:.1f}, "
+                         f"speech-to-text {n['heard']:.1f}, Claude {n['answered']:.1f}, first voice audio {n['voice']:.1f}")
+                self.send_json(200, {"ok": True})
             elif path == "/api/voices":
                 v = json.loads(self.body() or b"{}")
                 name = str(v.get("name", "Voice"))[:40]
@@ -797,7 +855,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True})
             elif path == "/api/speak":
                 req = json.loads(self.body() or b"{}")
+                began = time.time()
                 audio, ctype = assistant.speak(req.get("text", ""), self.cfg, bool(req.get("check")))
+                log_time(f"voice {time.time() - began:.1f} s" + (", numbers checked" if ctype == "audio/wav" else ""))
                 self.send(200, audio, ctype)
             else:
                 self.send(404, b"Not found", "text/plain")
@@ -915,6 +975,10 @@ def background_jobs():
 
 
 def main():
+    try:                       # write each line to server.log at once, not in big batches
+        sys.stdout.reconfigure(line_buffering=True)
+    except AttributeError:
+        pass
     cfg = load_config()
     global TZNAME
     TZNAME = cfg.get("timezone", TZNAME)
@@ -928,6 +992,7 @@ def main():
     Handler.sheet = answer_sheet
     threading.Thread(target=answer_sheet.loop, daemon=True).start()
     threading.Thread(target=background_jobs, daemon=True).start()
+    threading.Thread(target=weather.loop, args=(cfg,), daemon=True).start()
     threading.Thread(target=cal.loop, daemon=True).start()
     port = int(cfg["port"])
     print(f"Display running at http://localhost:{port}  (setup: /setup, notes: /notes)")
@@ -935,6 +1000,7 @@ def main():
         print("Calendar connected (address saved at /setup).")
     else:
         print("No calendar address set yet, so sample appointments are shown.")
+    ThreadingHTTPServer.request_queue_size = 128   # the default, 5, turns connections away when a page loads
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 

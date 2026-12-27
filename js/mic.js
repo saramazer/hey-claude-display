@@ -198,7 +198,9 @@ function beginCapture(how) {
   }
   voicePeak = null; voiceTail = 0;
   burstPeak = 0;
-  mode = how; prompted = false; holdCalUntil = 0;
+  // The calendar she asked for stays held here. Only a real question ends it (ask.js), so talking in the
+  // room, which often sounds a little like the wake word, can't take it away.
+  mode = how; prompted = false;
   // Any new question ends the song (the family's choice), so it never starts again by itself.
   // A soft wake only pauses it, in case it was the TV; the check below decides.
   if (music && how === "maybe") duckMusic(true);

@@ -5,8 +5,9 @@ function show(view, slow) {
   if (view !== current) lastSwitch = Date.now();
   current = view;
 }
-// The resting screen: the song if one is playing, otherwise the main screen.
-function restScreen() { if (music) show("music"); else show("home"); }
+// The resting screen: the song if one is playing, the calendar while it is being held (she asked to
+// see it), otherwise the main screen.
+function restScreen() { if (music) show("music"); else show(Date.now() < holdCalUntil ? "cal" : "home"); }
 
 // ---------------------------------------------------------------- taking turns
 // The main screen and the calendar take turns, with a slow fade. They hold

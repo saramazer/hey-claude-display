@@ -110,6 +110,7 @@ const ready = (async () => {
     if (c.pause_rotation_after_use_seconds) PAUSE_AFTER_USE_MS = Number(c.pause_rotation_after_use_seconds) * 1000;
     if (c.calendar_hold_seconds) CAL_HOLD_MS = Number(c.calendar_hold_seconds) * 1000;
     if (c.answer_after_seconds) END_SILENCE_MS = Number(c.answer_after_seconds) * 1000;
+    if (c.followup_seconds !== undefined && Number(c.followup_seconds) >= 0) FOLLOW_UP_MS = Number(c.followup_seconds) * 1000;
     if (c.patience_seconds) PATIENCE_MS = Math.max(END_SILENCE_MS, Number(c.patience_seconds) * 1000);
   } catch (e) {}
   document.querySelectorAll(".name").forEach(n => n.textContent = NAME);

@@ -13,7 +13,7 @@ let PATIENCE_MS = 3000;           // quiet allowed after an unfinished one, "Whe
 const PEEK_MS = 550;              // at a pause this long, check whether the question sounds finished
 const WAIT_FOR_SPEECH_MS = 1800;  // nothing said after the wake word: ask "Yes?"
 const AFTER_PROMPT_MS = 7000;
-const FOLLOW_UP_MS = 9000;        // after an answer, listen this long without the wake word
+let FOLLOW_UP_MS = 4000;          // after an answer, listen this long without the wake word (followup_seconds, 0 = off)
 const MAX_QUESTION_MS = 20000;     // a long question still ends at a pause; this is the outer limit
 const MAX_SPOKEN_SENTENCES = 4;    // longer answers stay on screen in full but only this much is read aloud
 const MAX_FOLLOWUPS = 2;           // follow-ups in a row before "Hey Claude" or the button is needed again
@@ -41,7 +41,7 @@ const status = t => {
 const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
+let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 45000;
 let awake = null;   // keeps the screen on; see keepAwake() in app.js
 const DEBUG = new URLSearchParams(location.search).has("debug");
 // Only for comparing on the debug page: localhost:8080/?debug=1&echo=off

@@ -22,7 +22,7 @@ import weather
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -380,6 +380,15 @@ def upcoming_schedule(rows, today):
     return out
 
 
+def weekday_table(today, days):
+    """Every date up to days ahead, listed by weekday, so Claude looks a weekday up and never works it out."""
+    rows = {}
+    for i in range(days + 1):
+        d = today + timedelta(days=i)
+        rows.setdefault(d.strftime("%A"), {}).setdefault(d.strftime("%B"), []).append(str(d.day))
+    return "\n".join(f"- {day}: " + "; ".join(m + " " + ", ".join(n) for m, n in months.items()) for day, months in rows.items())
+
+
 def system_prompt(cfg, now, calendar=None):
     name = cfg.get("name", ASSISTANT_DEFAULTS["name"])
     data, rows = _load_answers(now.date())
@@ -398,6 +407,7 @@ def system_prompt(cfg, now, calendar=None):
     else:
         cal = "\n".join("- " + c for c in calendar)
     fam_or, staff = family_or(), PROFILE["staff"]
+    full = now.date() + timedelta(days=14)     # the same 14 days as for_claude() in server.py
     return f"""You are the voice of a kitchen display for {name}. {PROFILE["about"]} \
 Assume {name} is the one speaking.
 
@@ -472,10 +482,10 @@ In that case don't name a song in your words; say something like "Here's one of 
 yet and offer one close song from the list by name, like one by the same singer or from the same movie. \
 Call notify_family with kind "song request" naming the song she asked for. If she says yes to your \
 offer, play it. Never claim to play a song that is not on the list.
-- To stop the music (stop, turn it off, that's enough, quiet), say "Okay, I've stopped the music." \
-and add <stop/>, but only when music is playing right now (it says so with the time below). If no \
-music is playing and she says stop, never mind or that's enough, she just wants you to stop \
-talking: answer only "Okay." and don't mention music.
+- If she only wants you or the music to stop ("stop", "okay stop", "never mind", "that's enough", \
+"quiet", "shush", "turn it off"), she wants silence. Write no words at all, not even "Okay": your whole \
+reply is just <stop/> if music is playing right now (it says so with the time below), or just <done/> if \
+it isn't. A real question that starts with "stop", like "Stop sign colors?", still gets a normal answer.
 - To show her calendar screen, add <screen name="calendar"/>. To go back to the main screen, add \
 <screen name="home"/>. See the family's rules for when she asks for these.
 
@@ -491,11 +501,19 @@ Regular schedule:
 Medicine answers by time of day (pick the row that matches the current time):
 {meds}
 
-Her calendar for the next {days} days, from the family's Google Calendar. For a specific date or \
+Her calendar, from the family's Google Calendar. Every event is listed through {full.strftime('%A, %B')} {full.day}. \
+After that date only medical visits and the next one of each other event are listed. If she asks about a later \
+date, look up its day of the week in the list of dates below (never work it out yourself) and tell her what the \
+regular schedule has on that weekday, starting right away with the plan itself, like \"February 9 is a Tuesday. On \
+Tuesdays you usually go to the Senior Center.\" Never say that nothing is planned, that you don't see anything, how \
+far away the date is, or that you are using the regular schedule. For a specific date or \
 appointment, trust the calendar over the regular schedule and the answers. Mention who is driving \
 or taking her only when it is written for that appointment. If it isn't, leave it out: don't guess, and don't say \
 that it isn't known, unless she asks who is taking her. Only give the place or address if she asks where it is:
 {cal}
+
+Which day of the week each date is:
+{weekday_table(now.date(), days)}
 
 The family's songs:
 {songs}
@@ -851,6 +869,30 @@ def corrects_itself(text):
     return bool(SELF_FIX.search(re.sub(r"</?digits>", "", text)))
 
 
+# "Show me my calendar" is answered right here, so the screen always comes up, and at once.
+SHOW_CALENDAR = re.compile(r"(?:(?:show|give|let|can|could|may) (?:me |i )?(?:see |have |look at )?|see |open |pull up |bring up |put up |go to |switch to |"
+                           r"how do i (?:see|open|access|get to|find|look at) )(?:the |my )?(?:calendar|schedule|appointments)(?: screen| display| page)?"
+                           r"|(?:the |my )?calendar(?: screen)?")
+
+
+def _plain(text):
+    """Lower case, no punctuation, without polite words at either end."""
+    t = " ".join(re.sub(r"[^a-z0-9' ]", " ", text.lower().replace("\u2019", "'")).split())
+    t = re.sub(r"^(?:(?:hey|hi|ok|okay|oh|and|so|well|please|now|claude|can you|could you|would you|will you|i want you to) )+", "", t)
+    return re.sub(r"(?: (?:please|now|again|for me|claude|thanks|thank you))+$", "", t)
+
+
+def wants_calendar(question):
+    """True for the phrases on the Rules tab (the rule about switching to the calendar screen) and close variations."""
+    q = _plain(question)
+    try:
+        rules = " ".join(r[0] for r in _load_answers(date.today())[0]["rules"] if "to the calendar screen" in r[0].lower())
+    except Exception:
+        rules = ""
+    said = {_plain(x) for x in re.findall(r"[\"\u201c]([^\"\u201c\u201d]{3,60})[\"\u201d]", rules)} - {"here's your calendar"}
+    return q in said or bool(SHOW_CALENDAR.fullmatch(q))
+
+
 def ask(history, cfg, calendar=None, playing=""):
     """history: list of {"role": "user"|"assistant", "content": str}.
     playing: the song paused while she talks, if any."""
@@ -861,6 +903,8 @@ def ask(history, cfg, calendar=None, playing=""):
     messages = [{"role": m["role"], "content": tag_codes(m["content"])} for m in history[-12:]]
     question = history[-1]["content"] if history else ""
     add_note("question", question, now)
+    if wants_calendar(question):
+        return "Here's your calendar. <screen name=\"calendar\"/>"
     notified = False
     parts = []             # what Claude wrote in each round, before and after tool calls
     system = not_the_same(tag_codes(system_prompt(cfg, now, calendar)))
@@ -887,9 +931,14 @@ def ask(history, cfg, calendar=None, playing=""):
                    ],
                    "tools": [NOTIFY_TOOL],
                    "messages": messages}
+        began = time.time()
         body, _ = _post("https://api.anthropic.com/v1/messages", headers,
                         json.dumps(payload).encode("utf-8"), timeout=45)
         resp = json.loads(body)
+        used = resp.get("usage") or {}
+        print(now.strftime("%m-%d %H:%M:%S"), f"Claude {time.time() - began:.1f} s, request {len(parts) + 1}, "
+              f"{used.get('cache_read_input_tokens') or 0} tokens from cache, {used.get('cache_creation_input_tokens') or 0} new to cache, "
+              f"{used.get('output_tokens') or 0} written")
         count_spend(cfg, resp.get("usage") or {}, now)
         text = " ".join(b["text"] for b in resp.get("content", []) if b.get("type") == "text").strip()
         calls = [b for b in resp.get("content", []) if b.get("type") == "tool_use"]
@@ -914,6 +963,8 @@ def ask(history, cfg, calendar=None, playing=""):
                                  r"[^:.!?\n]{0,60}[:.!?]\s+", text, flags=re.I)[-1].strip()
                 text = after if CONTROL_TAG.sub("", after).strip() else text
             text = say_once(text)
+            if not text and resp.get("stop_reason") == "end_turn" and re.search(r"\b(stop|never ?mind|enough|quiet|hush|shush|off)\b", question, re.I):
+                return "<done/>"          # it stayed silent, as asked
             if not text:
                 print("Claude gave no answer. stop_reason:", resp.get("stop_reason"),
                       "blocks:", [b.get("type") for b in resp.get("content", [])])
@@ -924,6 +975,8 @@ def ask(history, cfg, calendar=None, playing=""):
             names = "|".join(re.escape(n) for n in PROFILE["family"]) or "family"
             if not notified and re.search(r"\bI(?:'ll| will|'m going to| am going to)\s+(?:ask|tell|let|text|check with|pass)\b[^.]{0,30}\b(?:" + names + r")\b", text or "", re.I):
                 add_note("for the family", f'She asked: "{question}". The display told her: "{text}"', now)
+            if re.search(r"\bhere(?:'s| is) your (?:calendar|schedule)\b", text, re.I) and "<screen" not in text:
+                text += ' <screen name="calendar"/>'     # it said so: make sure it also happens
             return text or "Sorry, I didn't catch that. Could you ask me again?"
         messages.append({"role": "assistant", "content": resp["content"]})
         results = []

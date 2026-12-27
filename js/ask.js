@@ -1,4 +1,20 @@
-const STOP_WORDS = /^\W*((okay|ok|alright|all right|no|oh|hey|just|please|claude)[\s,.!]+)*(stop|never ?mind|shush|hush|turn (it|that|the music|the song) off|turn off the (music|song)|that's enough|enough|quiet|be quiet|pause|no more music)\b/i;
+// "Stop", "okay stop", "never mind, that's enough", "Claude, be quiet please": the whole sentence must be
+// made of these words, so a real question like "Stop sign colors?" is still answered.
+const STOP_WORDS = (() => {
+  const what = "(?:it|that|this|now|talking|speaking|playing|listening|(?:the |this |that |my )?(?:music|song))";
+  const core = `(?:(?:stop|pause)(?: ${what})*|never ?mind|that's enough|that is enough|enough|(?:be |keep )?quiet|shush|hush|shh+|no more music`
+    + `|turn (?:it|that|this|(?:the |this |that )?(?:music|song)) off|turn off (?:it|that|(?:the |this |that )?(?:music|song)))`;
+  const filler = "(?:okay|ok|alright|all right|no|oh|hey|hi|just|please|and|so|well|yeah|yes|um|uh|now|thanks|thank you|claude|claud|cloud|clod|clawed|clyde)";
+  return new RegExp(`^\\W*(?:${filler}\\b\\W*)*${core}\\b\\W*(?:(?:${core}|${filler})\\b\\W*)*$`, "i");
+})();
+const isStop = t => STOP_WORDS.test((t || "").replace(/\u2019/g, "'"));
+// She wants silence: stop the song, clear the answer and go back to the start without a word.
+function stopSilently() {
+  holdCalUntil = 0; lastUse = Date.now();
+  stopMusic(true); history = []; followupsInRow = 0;
+  $("aq").textContent = ""; $("aa").textContent = ""; $("more").textContent = "";
+  backToListening(true);
+}
 let uploading = false;
 async function askYes() {
   prompted = true; state = "busy";
@@ -64,7 +80,7 @@ async function finishQuestion() {
   state = "busy";
   if (mode === "followup") followupsInRow++; else followupsInRow = 0;
   const t0 = performance.now(), talkSecs = ((Date.now() - qStart) / 1000).toFixed(1);
-  const wasPrompted = prompted, how = mode;
+  const wasPrompted = prompted, how = mode, stoppedAt = lastVoice, askedAt = Date.now();
   // Nothing more was said since the pause check: its transcript is the whole question, no need to send again.
   const reuse = peekFor === lastVoice && peekText !== null && !peekBusy && how !== "maybe" ? peekText : null;
   const sent = question, wav = reuse === null ? toWav(question) : null; question = [];
@@ -120,19 +136,9 @@ async function finishQuestion() {
     return backToListening(how !== "followup");
   }
   $("heard").textContent = text;
-  // "Stop" while a song is playing is handled right here, so the song is
-  // always really stopped and nothing can start it again later.
-  if ((music || musicStoppedForQuestion) && STOP_WORDS.test(text)) {
-    stopMusic(true); history = [];
-    $("aq").textContent = "You asked: " + text; $("aa").textContent = "Okay, I've stopped the music.";
-    show("answer"); answerShownAt = Date.now();
-    await say("Okay, I've stopped the music.");
-    lastUse = Date.now(); $("aa").textContent = "";
-    return backToListening(true);
-  }
-  if (!music && STOP_WORDS.test(text) && text.split(/\s+/).length <= 4 && !/\?\s*$/.test(text)) {   // "Hey Claude, stop" after cutting an answer short
-    $("aa").textContent = ""; return backToListening(true);
-  }
+  // "Stop" is handled right here, so it is instant and nothing can start the song again later.
+  if (isStop(text)) return stopSilently();
+  holdCalUntil = 0;   // a real question: the calendar she asked for before can go
   if (how === "followup") { show("listen"); $("listenText").textContent = "One moment."; }
   const t1 = performance.now();
   history.push({ role: "user", content: text });
@@ -148,6 +154,9 @@ async function finishQuestion() {
   }
   const t2 = performance.now();
   const done = /<done\s*\/?>/.test(answer);
+  // Claude understood it as "stop": no words at all, or only "I've stopped the music". Nothing is shown or said.
+  const words = forScreen(answer), stopTag = /<stop\s*\/?>/.test(answer);
+  if (!reply.song && !/<(screen|play)\s/.test(answer) && (!words || (stopTag && /^\W*(?:(?:okay|ok|all right|alright)\W+)?(?:I(?:'ve| have) )?(?:stopped|turned off) (?:the |your )?(?:music|song)\W*$/i.test(words)))) return stopSilently();
   history.push({ role: "assistant", content: forScreen(answer) });
   $("aq").textContent = "You asked: " + text;
   $("aa").textContent = forScreen(answer);
@@ -155,7 +164,13 @@ async function finishQuestion() {
   show("answer"); fitAnswer(); answerShownAt = Date.now();
   window.timing = `recorded ${talkSecs}s · heard ${((t1 - t0) / 1000).toFixed(1)}s · answered ${((t2 - t1) / 1000).toFixed(1)}s`;
   if (DEBUG) status(window.timing);   // timings show only with ?debug=1
-  await say(forVoice(answer));
+  onFirstAudio = v => {   // for server.log: how long she waited, and for what
+    if (DEBUG) status(window.timing + ` · voice ${v.toFixed(1)}s`);
+    postJson("/api/timing", { pause: Math.max(0, askedAt - stoppedAt) / 1000, heard: (t1 - t0) / 1000, answered: (t2 - t1) / 1000, voice: v, total: (Date.now() - stoppedAt) / 1000 }).catch(() => {});
+  };
+  speechInterrupted = false;
+  if (words) await say(forVoice(answer));
+  onFirstAudio = null;
   lastUse = Date.now();   // only a real answer pauses the taking turns, not a false wake-up or a tap
   if (speechInterrupted) { speechInterrupted = false; history = []; return; }   // she cut it short and is already asking again
   // Music and screen requests ride along at the end of the answer as tags.
@@ -169,8 +184,8 @@ async function finishQuestion() {
   const scr = (answer.match(/<screen\s+name="(\w+)"/) || [])[1];
   if (scr === "calendar") {
     await sleep(1200); $("aa").textContent = ""; history = [];
-    backToListening(true);
-    holdCalUntil = Date.now() + CAL_HOLD_MS; show("cal"); return;
+    holdCalUntil = Date.now() + CAL_HOLD_MS;   // from now, not from when she asked
+    return backToListening(true);   // to the calendar, while it is held
   }
   if (scr === "home") { await sleep(1200); $("aa").textContent = ""; return backToListening(true); }
   if (music && music.paused) {   // a question in the middle of a song: back to the song
@@ -188,6 +203,7 @@ async function finishQuestion() {
     followupsInRow = 0;
     return backToListening();
   }
+  if (!FOLLOW_UP_MS) return backToListening();
   $("more").textContent = "You can ask me something else.";
   raw = new Float32Array(0);
   beginCapture("followup");

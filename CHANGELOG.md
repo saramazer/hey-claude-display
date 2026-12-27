@@ -1,5 +1,25 @@
 # Changelog
 
+## December 27, 2026 (later update)
+
+### Added
+- `followup_seconds` in `config.json`: how long it listens for a follow-up. Now 4 seconds instead of 9.
+- `server.log` shows how long each answer took: the pause, speech-to-text, Claude, and the first words spoken.
+  It never records what was said.
+
+### Changed
+- **"Stop" is silent.** "Stop", "never mind", "that's enough", "quiet" and "shush" end speech or music with nothing
+  said. Real questions like "Stop sign colors?" are still answered.
+- Asking for the calendar shows it at once, without waiting for Claude, for 45 seconds.
+- Claude gets full addresses from the calendar, and gives one only when asked where. The screen stays short.
+- Weather is looked up in the background, so a slow weather service can't hold up an answer.
+- Claude gets a shorter calendar: 14 days in full, then medical visits and the next one of each other event.
+- Claude looks weekdays up in a list of dates instead of working them out.
+
+### Fixed
+- Talking in the room no longer takes the calendar off the screen early.
+- The server could turn connections away while a page was loading.
+
 ## December 27, 2026
 
 ### Added

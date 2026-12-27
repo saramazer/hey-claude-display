@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------- speaking
-let yesAudio = null;
+let yesAudio = null, onFirstAudio = null;   // onFirstAudio: called once, when the first words of an answer are heard
 // Speak one sentence at a time. The first sentence is short, so its audio is
 // ready almost at once; the rest are prepared while it plays.
 function sentences(text) {
@@ -66,8 +66,8 @@ async function sayParts(text, isPrompt) {
     if (speechInterrupted) return;
     const url = await pending[i];
     if (speechInterrupted) return;
-    const onStart = DEBUG && i === 0 && !isPrompt && window.timing
-      ? () => status(window.timing + ` · voice ${((performance.now() - tv) / 1000).toFixed(1)}s`) : null;
+    const onStart = i === 0 && !isPrompt && onFirstAudio
+      ? () => { const f = onFirstAudio; onFirstAudio = null; if (f) f((performance.now() - tv) / 1000); } : null;
     try { if (!url) throw new Error("no audio"); await playUrl(url, onStart); }
     catch (e) { if (!speechInterrupted) await builtInVoice(parts[i].text); }
     if (url) URL.revokeObjectURL(url);

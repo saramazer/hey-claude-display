@@ -2,15 +2,17 @@
 
 Turned on by setting weather_latitude and weather_longitude in config.json.
 Only those rounded coordinates are sent; nothing about the person or what
-they asked. The result is kept for 30 minutes, so asking about the weather
-all day costs one lookup every half hour at most.
+they asked. A background thread looks it up every 30 minutes (10 after a failure),
+so a question never waits for the weather service.
 """
 import json
 import time
 import urllib.parse
 import urllib.request
 
-CACHE_SECONDS = 30 * 60
+REFRESH_SECONDS = 30 * 60
+RETRY_SECONDS = 10 * 60
+KEEP_SECONDS = 3 * 3600       # an older forecast than this is wrong more often than useful
 _cache = {"at": 0.0, "key": None, "text": ""}
 
 # Open-Meteo weather codes in plain words.
@@ -54,14 +56,27 @@ def describe(data):
     return " ".join(parts)
 
 
-def weather_text(cfg):
-    """A short local forecast, or "" if weather isn't set up or can't be reached."""
+def _place(cfg):
     lat, lon = cfg.get("weather_latitude"), cfg.get("weather_longitude")
     if lat in (None, "") or lon in (None, ""):
+        return None
+    return round(float(lat), 2), round(float(lon), 2)
+
+
+def weather_text(cfg):
+    """The last forecast, or "" if weather isn't set up or hasn't been reached for 3 hours.
+    Only reads what refresh() saved, so it never waits."""
+    key = _place(cfg)
+    if key is None or _cache["key"] != key or time.time() - _cache["at"] > KEEP_SECONDS:
         return ""
-    key = (round(float(lat), 2), round(float(lon), 2))
-    if _cache["key"] == key and time.time() - _cache["at"] < CACHE_SECONDS:
-        return _cache["text"]
+    return _cache["text"]
+
+
+def refresh(cfg):
+    """Looks the forecast up. Returns False if that failed; the last forecast is then kept."""
+    key = _place(cfg)
+    if key is None:
+        return True
     q = urllib.parse.urlencode({
         "latitude": key[0], "longitude": key[1],
         "current": "temperature_2m,weather_code,wind_speed_10m",
@@ -70,11 +85,16 @@ def weather_text(cfg):
         "timezone": cfg.get("timezone", "America/New_York"), "forecast_days": 3,
     })
     try:
-        with urllib.request.urlopen("https://api.open-meteo.com/v1/forecast?" + q, timeout=8) as r:
+        with urllib.request.urlopen("https://api.open-meteo.com/v1/forecast?" + q, timeout=20) as r:
             text = describe(json.loads(r.read().decode("utf-8")))
     except Exception as e:
-        print("Weather lookup failed:", e)
-        # Keep a recent forecast rather than nothing, for up to 3 hours.
-        return _cache["text"] if _cache["key"] == key and time.time() - _cache["at"] < 3 * 3600 else ""
+        print("Weather lookup failed, trying again in 10 minutes:", e)
+        return False
     _cache.update(at=time.time(), key=key, text=text)
-    return text
+    return True
+
+
+def loop(cfg):
+    """Runs in its own thread, started by server.py."""
+    while True:
+        time.sleep(REFRESH_SECONDS if refresh(cfg) else RETRY_SECONDS)
