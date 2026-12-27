@@ -29,10 +29,13 @@ function bestVoice(f) {
   }
   return best;
 }
+// Real tries often land right at the bar set while learning, so it is lowered a little here.
+// The speech-to-text still has to hear "Hey Claude" before anything is answered.
+const VOICE_EASE = 0.06;
 async function loadVoices() {
   try {
     const d = await (await fetch("/api/voices", { signal: withTimeout(10000) })).json();
-    VOICES = (d.voices || []).map(v => ({ ...v, templates: v.templates.map(t => Float32Array.from(t)) }));
+    VOICES = (d.voices || []).map(v => ({ ...v, threshold: Math.max(0.5, v.threshold - VOICE_EASE), templates: v.templates.map(t => Float32Array.from(t)) }));
   } catch (e) { VOICES = []; }
 }
 

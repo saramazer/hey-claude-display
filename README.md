@@ -109,9 +109,11 @@ home screen icon and set the microphone to "Allow" first.
 - **After every update:** set `auto_reload` to `true` in `config.json` and restart the server.
 - **How it went:** `curl -s localhost:8080/api/page-version`.
 
-It is off by default, and new. In our first two tries on a tablet, one worked and one was followed by
-a black screen that needed a restart, for a reason we haven't found. Try it only with someone at the
-tablet. If Chrome blocks the start, the page shows "Tap to start" and the family is notified.
+It is off by default, and new. On our tablet, one early try was followed by a black screen. We didn't
+find out why, but the page now checks every minute that the screen is being kept on, and five reloads
+in a row have worked since. Try a few with someone at the tablet before you turn on `auto_reload`. We
+haven't yet tried a reload many hours after the last touch. If Chrome blocks the start, the page shows
+"Tap to start" and the family is notified.
 
 ## Personalize it (config.json)
 
@@ -195,6 +197,16 @@ the first "Hey Claude" register without letting the TV wake the display.
 
 Open **localhost:8080/?debug=1** to see wake word scores and how long each answer
 took, and adjust the sensitivity on /setup.
+
+The debug page also saves its last 5 recordings, with what was heard, in `debug-audio` on the tablet,
+so you can check what the microphone picked up. The normal page never saves recordings. Delete the folder
+when you're done.
+
+### Appointments that are easy to answer from
+
+Titles work best as who, what, then the doctor, like "Mom - Eye doctor, Dr. Lee". Put who is driving on
+the first line of the event's description: the display only names a driver when one is written there.
+Dates that have passed on the Schedule tab are left out of answers.
 
 **Teaching it a voice.** The wake word model was trained on computer voices,
 so it can miss a particular person, especially an older voice. Open

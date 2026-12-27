@@ -465,6 +465,23 @@ def log_audio(trigger, seconds, false_alarm):
         pass
 
 
+DEBUG_AUDIO = HERE / "debug-audio"    # the last few recordings made with ?debug=1; private, never in the zip
+
+
+def save_debug_audio(wav, trigger, text, keep=5):
+    """Only for the debug page: keeps the last recordings, to hear what the microphone picked up."""
+    try:
+        DEBUG_AUDIO.mkdir(exist_ok=True)
+        name = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + re.sub(r"\W", "", trigger)
+        (DEBUG_AUDIO / (name + ".wav")).write_bytes(wav)
+        (DEBUG_AUDIO / (name + ".txt")).write_text(text or "", encoding="utf-8")
+        for old in sorted(DEBUG_AUDIO.glob("*.wav"))[:-keep]:
+            old.unlink()
+            old.with_suffix(".txt").unlink(missing_ok=True)
+    except OSError as e:
+        print("Could not save the debug recording:", e)
+
+
 def audio_summary(days=7):
     """Per-day counts of audio sent for speech-to-text, newest day first."""
     from collections import OrderedDict
@@ -718,6 +735,8 @@ class Handler(BaseHTTPRequestHandler):
                 false_alarm = trigger == "maybe" and not re.search(
                     r"\b(claude|cloud|clod|clawed|claud|clyde|jarvis)\b", text or "", re.I)
                 log_audio(trigger, max(0, len(wav) - 44) / 32000, false_alarm)
+                if self.headers.get("X-Debug"):
+                    save_debug_audio(wav, trigger, text)
                 self.send_json(200, {"text": text})
             elif path == "/api/ask":
                 req = json.loads(self.body() or b"{}")

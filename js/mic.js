@@ -8,6 +8,7 @@ function soundsUnfinished(t) {
 }
 // Pause check state, for the question being recorded now.
 let peekFor = 0, peekBusy = false, peekVerdict = "", peekText = null;
+let secondCheck = false;   // a soft wake gets one more check if she was still talking during the first
 // ---------------------------------------------------------------- microphone
 // state: listening (for the wake word) | capturing (a question) | busy (thinking or speaking)
 let state = "off", raw = new Float32Array(0), draining = false, warm = 0, cooldownUntil = 0;
@@ -81,7 +82,7 @@ async function drain() {
         preroll.push(chunk); if (preroll.length > PREROLL_CHUNKS) preroll.shift();
         if (!WAKE_ON) continue;
         const sc = await wakeScore(chunk);
-        if (sc >= Math.max(THRESHOLD, 0.5) && Date.now() > speakStartedAt + 700) { interruptSpeech(); beginCapture("wake"); }
+        if (sc >= Math.max(THRESHOLD, 0.5) && Date.now() > speakStartedAt + 700) { interruptSpeech(); preroll = preroll.slice(-13); beginCapture("wake"); }   // 1 s here: before that it was the display talking
         continue;
       }
       if (state === "enrolling") {
@@ -161,10 +162,15 @@ async function startPeek() {
   peekFor = forVoice; peekBusy = true; peekVerdict = ""; peekText = null;
   try {
     const wasMaybe = mode === "maybe";
-    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": wasMaybe ? "maybe" : "peek" }, body: toWav(chunks), signal: withTimeout(4000) });
+    const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": wasMaybe ? "maybe" : "peek", ...(DEBUG && { "X-Debug": "1" }) }, body: toWav(chunks), signal: withTimeout(4000) });
     const d = await r.json();
     if (wasMaybe && r.ok && state === "capturing" && mode === "maybe" && peekFor === forVoice) {
       // For a soft wake, this check also settles whether it was "Hey Claude" at all.
+      if (!wakeHeard(d.text || "") && !secondCheck && lastVoice !== forVoice) {
+        secondCheck = true;   // she kept talking: keep the recording and check it all at the next pause
+        if (DEBUG) status("still talking, checking once more");
+        return;
+      }
       if (!wakeHeard(d.text || "")) {
         if (DEBUG) status(`not the wake word: "${(d.text || "").slice(0, 40)}"`);
         question = []; backToListening(true); cooldownUntil = Date.now() + 1500; return;
@@ -183,6 +189,7 @@ async function startPeek() {
 }
 
 function beginCapture(how) {
+  secondCheck = false;
   peekFor = 0; peekVerdict = ""; peekText = null;
   if (DEBUG && (how === "wake" || how === "maybe")) {
     const vb = voicePeak ? ` · voice ${voicePeak.name} ${voicePeak.sim.toFixed(2)} so far` : "";

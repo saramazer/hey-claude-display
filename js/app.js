@@ -85,7 +85,14 @@ loadCalendar(); setInterval(loadCalendar, 60000);
 window.onYouTubeIframeAPIReady = () => { ytReady = true; };
 // YouTube may finish loading before this file does; if so, its call above was missed.
 if (window.YT && YT.loaded) ytReady = true;
-async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+// Asks the tablet to keep the screen on. Checked every minute, because the request can fail or be
+// dropped, for example just after a reload, and then the screen would go dark by itself.
+async function keepAwake() {
+  if (awake && !awake.released) return;
+  try { awake = await navigator.wakeLock.request("screen"); }
+  catch (e) { awake = null; if (DEBUG) status("could not keep the screen on: " + e.message); }
+}
+setInterval(() => { if (state !== "off" && document.visibilityState === "visible") keepAwake(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 
 const ready = (async () => {
@@ -134,7 +141,7 @@ async function startDisplay() {
     keepAwake();
     await loadVoices();
     if (!WAKE_ON) {   // button only: change the on-screen instructions to match
-      document.querySelector("#home h1").innerHTML = `<span class="name">${esc(NAME)}</span>, ask me anything that's on your mind. <span class="wake">Press the button to ask.</span>`;
+      document.querySelector("#home h1").innerHTML = `<span class="name">${esc(NAME)}</span>, ask me anything.<br><span class="wake">Press the button.</span>`;
       document.querySelector("#home .examples").innerHTML = '"When is my next doctor\'s appointment?"<br>"Where is my watch charger?"';
       document.querySelectorAll("#cal .tip").forEach(t => t.innerHTML = "Ask me anything. <b>Press the button to ask.</b>");
     }

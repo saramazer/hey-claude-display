@@ -5,7 +5,7 @@ let healthStarted = false;
 function startHealthReports() {
   if (healthStarted) return;
   healthStarted = true;
-  const beat = () => fetch("/api/heartbeat", { method: "POST", body: state + " " + (loadedPage ? loadedPage.version : ""), signal: withTimeout(10000) }).catch(() => {});
+  const beat = () => fetch("/api/heartbeat", { method: "POST", body: state + (awake && !awake.released ? " screen-on " : " screen-may-sleep ") + (loadedPage ? loadedPage.version : ""), signal: withTimeout(10000) }).catch(() => {});
   beat(); setInterval(beat, 60000);
   if (!navigator.getBattery) return;
   navigator.getBattery().then(b => {

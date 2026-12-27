@@ -1,5 +1,21 @@
 # Changelog
 
+## December 27, 2026
+
+### Added
+- The debug page saves its last 5 recordings on the tablet (`debug-audio`, never in git).
+- The page checks every minute that the screen is being kept on, and asks again if not.
+
+### Changed
+- Shorter, larger text on the main screen.
+- **Fewer missed wake-ups:** 2 seconds from before the wake are kept instead of 1, learned voices get a
+  little more room, and a soft wake is checked once more if the person is still talking.
+
+### Fixed
+- Appointments that have passed no longer come up when asked what's next.
+- A visit with a physician assistant or nurse practitioner now counts as a doctor's appointment. Before,
+  the display could skip it and give a later one.
+- Claude no longer guesses who is driving, corrects itself out loud, or repeats a sentence.
 ## December 26, 2026 (later update)
 
 ### Added

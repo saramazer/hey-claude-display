@@ -353,12 +353,39 @@ def music_list():
     return [tuple(r) for r in (data or {}).get("music", [])]
 
 
+FULL_DATE = re.compile(r"\b(January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2})(?:st|nd|rd|th)?, (\d{4})\b")
+
+
+def drop_past(text, today):
+    """Takes out sentences about a date that has passed, like an appointment nobody removed from the
+    Schedule tab. "Last done March 3, 2026" and birthdays stay."""
+    keep = []
+    for sentence in re.split(r"(?<=\.)\s+(?=[A-Z])", text or ""):
+        try:
+            dates = [datetime.strptime(" ".join(d), "%B %d %Y").date() for d in FULL_DATE.findall(sentence)]
+        except ValueError:
+            dates = []
+        if not dates or max(dates) >= today or re.search(r"\b(last|since|born|birthday|was|were)\b", sentence, re.I):
+            keep.append(sentence)
+    return " ".join(keep)
+
+
+def upcoming_schedule(rows, today):
+    """The Schedule tab without appointments that are over."""
+    out = []
+    for event, when, who, note in rows:
+        still = drop_past(when, today)
+        if still or not when:
+            out.append((event, still, who, drop_past(note, today)))
+    return out
+
+
 def system_prompt(cfg, now, calendar=None):
     name = cfg.get("name", ASSISTANT_DEFAULTS["name"])
     data, rows = _load_answers(now.date())
     qa = "\n".join(f"- [{t}] Q: {q}\n  A: {a}" for t, q, a in rows)
     sched = "\n".join(f"- {e}: {when}" + (f" ({who})" if who else "") + (f". {note}" if note else "")
-                      for e, when, who, note in data["schedule"])
+                      for e, when, who, note in upcoming_schedule(data["schedule"], now.date()))
     meds = "\n".join(f"- \"{q}\" when the time is {t}: {a}" for q, t, a in data["medicine"])
     rules = "\n".join(f"- {r} (Why: {w})" for r, w in data["rules"])
     songs = "\n".join(f"- Song {i}: {t}" + (f", by {a}" if a else "") + (f". She might call it: {n}" if n else "")
@@ -399,6 +426,12 @@ Never give medical, legal or money advice, even as general knowledge; those go t
 the staff as the family's rules say.
 - Use today's date and time to fill in things like the next Senior Center day, whether the cafeteria \
 is open now, how many days until something, and ages from birthdays.
+- When she asks when something is, or what is next, tell her only about what is still to come. Never bring \
+up an appointment or date that has passed, even to say that it has passed, unless she asks about the past.
+- "Doctor's appointment" means any medical visit, including one with a physician assistant, nurse \
+practitioner, dentist or other specialist. For her next one, look down the calendar, which is in date order, \
+and give the first medical visit that is hers. Never name a later one as the next. The calendar may be \
+shared: an appointment that names someone else is theirs, not hers.
 - If a question is unusual or doesn't match the answers exactly, work out what she most likely \
 means from the answers you have. When one meaning is clearly most likely, answer it and say what \
 you assumed, like "If you mean your dirty clothes, they go in your black mesh bag." When two \
@@ -460,7 +493,8 @@ Medicine answers by time of day (pick the row that matches the current time):
 
 Her calendar for the next {days} days, from the family's Google Calendar. For a specific date or \
 appointment, trust the calendar over the regular schedule and the answers. Mention who is driving \
-when the calendar says so. Only give the place or address if she asks where it is:
+or taking her only when it is written for that appointment. If it isn't, leave it out: don't guess, and don't say \
+that it isn't known, unless she asks who is taking her. Only give the place or address if she asks where it is:
 {cal}
 
 The family's songs:
@@ -617,15 +651,32 @@ def tag_codes(text):
                   lambda m: m.group(1) or f"<digits>{m.group(2)}</digits>", text)
 
 
+REWORD = (r"fix|correct|rephrase|reword|restate|rewrite|redo|revise|shorten|simplify|tighten|clean|trim|condense|"
+          r"clarify|(?:say|put|try|make) (?:that|this|it)|try again|start over")
 # Claude correcting itself out loud, or talking about how it writes its answer.
-SELF_FIX = re.compile(r"\n\s*(?:wait|actually|correction)\b|\blet me (?:fix|correct|rephrase|say that|put that)\b"
-                      r"|\bneed to correct\b|\bcorrection (?:to|aside)\b|\bdigits?\b|\bher question\b|\bQ&A\b|\bI should (?:begin|say|write|use)\b|\bI (?:began|started) with\b", re.I)
+SELF_FIX = re.compile(r"\n\s*(?:wait|actually|correction)\b|\blet me (?:" + REWORD + r")\b"
+                      r"|\bneed to correct\b|\bcorrection (?:to|aside)\b|\bdigits?\b|\bher question\b|\bQ&A\b|\bI should (?:begin|say|write|use)\b|\bI (?:began|started) with\b"
+                      r"|[.!?]\s+wait,|\bI (?:should|need to|have to) be (?:careful|clear|accurate|precise)\b"
+                      r"|\b(?:with|without|in|using) the tags\b|\bthe answer is:|\bscreen format\b|\bthe way the screen\b|\b(?:shorter|simpler|cleaner|tighter|clearer) (?:version|answer)\b", re.I)
 
 
 def not_the_same(text):
     """In the sheet, "1204 reminds you of your watch code" means she mixes the two up. Claude sometimes
     read it as "1204 is your watch code", so it is told plainly. The sheet itself isn't changed."""
     return re.sub(r"(<digits>\d+</digits>) reminds you of ", r"\1 is a different number, not to be confused with ", text)
+
+
+def say_once(text):
+    """Leaves out a sentence of five words or more that was already said, word for word."""
+    seen, out, again = set(), [], False
+    for x in SENTENCE_END.split(text):
+        key = " ".join(re.findall(r"\w+", re.sub(r"</?digits>", "", x).lower()))
+        if key in seen and key.count(" ") >= 4 and not CONTROL_TAG.search(x):
+            again = True
+            continue
+        seen.add(key)
+        out.append(x)
+    return " ".join(out) if again else text
 
 
 def corrects_itself(text):
@@ -689,6 +740,11 @@ def ask(history, cfg, calendar=None, playing=""):
             if corrects_itself(text) and "\n" in text:      # still does it: keep only the clean paragraphs
                 text = "\n\n".join(p for p in re.split(r"\n\s*\n", text)
                                    if not corrects_itself("\n" + p)).strip() or text
+            if corrects_itself(text):      # "... Let me tighten that up: ...": keep only the better version after it
+                after = re.split(r"(?:\blet me (?:" + REWORD + r")|\bI (?:need|have) to correct|\bI should be (?:careful|clear))\b"
+                                 r"[^:.!?\n]{0,60}[:.!?]\s+", text, flags=re.I)[-1].strip()
+                text = after if CONTROL_TAG.sub("", after).strip() else text
+            text = say_once(text)
             if not text:
                 print("Claude gave no answer. stop_reason:", resp.get("stop_reason"),
                       "blocks:", [b.get("type") for b in resp.get("content", [])])

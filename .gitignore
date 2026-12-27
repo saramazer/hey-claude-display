@@ -4,6 +4,7 @@ voices.json
 audio-log.jsonl
 server.log
 reload-page.flag
+debug-audio/
 sheet_cache.json
 calendar_cache.ics
 family-notes.jsonl

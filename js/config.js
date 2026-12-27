@@ -7,7 +7,7 @@ let THRESHOLD = 0.5;          // can be set as wake_threshold in config.json
 // first "Hey Claude" without letting the TV wake the display.
 let MAYBE_THRESHOLD = 0.15;
 let WAKE_NAME = "Hey Claude";  // shown on screen; follows whichever model loads
-const PREROLL_CHUNKS = 13;        // ~1 s kept from before the wake word fires
+const PREROLL_CHUNKS = 26;        // ~2 s kept from before the wake word fires: a learned voice can match a little late
 let END_SILENCE_MS = 1000;        // quiet this long ends a finished-sounding question (answer_after_seconds)
 let PATIENCE_MS = 3000;           // quiet allowed after an unfinished one, "When is my..." (patience_seconds)
 const PEEK_MS = 550;              // at a pause this long, check whether the question sounds finished
@@ -42,6 +42,7 @@ const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let ROTATE_MS = 45000, FADE_S = 2.5, PAUSE_AFTER_USE_MS = 30000, CAL_HOLD_MS = 180000;
+let awake = null;   // keeps the screen on; see keepAwake() in app.js
 const DEBUG = new URLSearchParams(location.search).has("debug");
 
 // Claude marks room numbers and codes as <digits>1204</digits>:

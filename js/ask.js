@@ -52,7 +52,7 @@ async function finishQuestion() {
   const wasPrompted = prompted, how = mode;
   // Nothing more was said since the pause check: its transcript is the whole question, no need to send again.
   const reuse = peekFor === lastVoice && peekText !== null && !peekBusy && how !== "maybe" ? peekText : null;
-  const wav = reuse === null ? toWav(question) : null; question = [];
+  const sent = question, wav = reuse === null ? toWav(question) : null; question = [];
   if (how !== "followup") $("listenText").textContent = "One moment.";
   let text = "", calledByName = false;
   try {
@@ -62,12 +62,18 @@ async function finishQuestion() {
       uploading = true;
       let r;
       if (how === "maybe") { checking = true; checkBuf = []; checkHeard = false; }
-      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how }, body: wav, signal: withTimeout(20000) }); }
+      try { r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Trigger": how, ...(DEBUG && { "X-Debug": "1" }) }, body: wav, signal: withTimeout(20000) }); }
       finally { uploading = false; checking = false; }
       const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status);
       heard = d.text || "";
     }
     const justHey = how === "maybe" && !HEARD_WAKE.test(heard) && wakeHeard(heard);
+    if (how === "maybe" && !wakeHeard(heard) && checkHeard && !secondCheck) {   // still talking: check it all once more
+      secondCheck = true;
+      question = sent.concat(checkBuf); checkBuf = [];
+      heardSpeech = true; lastVoice = checkLastVoice; state = "capturing";
+      return;
+    }
     if (how === "maybe" && !wakeHeard(heard)) {   // not "Hey Claude" after all: go back quietly
       if (DEBUG) status(`not the wake word: "${heard.slice(0, 40)}"`);
       backToListening(true);
@@ -78,6 +84,8 @@ async function finishQuestion() {
     if (how === "maybe" && music) { musicStoppedForQuestion = true; stopMusic(true); }   // it was her after all
     if (how === "wake" && !HEARD_WAKE.test(heard)) heard = heard.replace(HEY_LIKE, "");   // "Hey Todd, ..." confirmed by the pause check
     text = justHey ? fixNames(heard.trim().replace(JUST_HEY.test(heard.trim()) ? /^.*$/ : HEY_LIKE, "").trim()) : fixNames(heard.replace(/^.*?\b(hey|hi|okay|ok)?[\s,]*(claude|cloud|clod|clawed|claud|clyde|jarvis)\b[\s,.!?]*/i, m => how === "maybe" ? "" : m).replace(WAKE_TEXT, "").trim());
+    // Up to 2 s from before the wake is kept, so drop anything said before "Hey Claude", if a question follows it.
+    if (how === "wake") text = text.replace(/^.*?\b(?:hey|hi)\b[\s,]+(?:claude|claud|cloud|clod|clawed|clyde)\b[\s,.!?]*(?=\w)/i, "");
     text = dropWakeName(text);
     calledByName = !text && NAME_FIRST.test(heard);   // just "Hey Claude", even as a follow-up: say "Yes?"
   } catch (e) {
