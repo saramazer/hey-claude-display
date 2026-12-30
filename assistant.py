@@ -176,9 +176,9 @@ def join_codes(text, codes):
 
 # ------------------------------------------------------------------ speaking
 
-def speak(text, cfg, check=False):
-    if check or needs_check(text):
-        return speak_checked(text, cfg)
+def speak(text, cfg):
+    """What the person hears: one recording, played as soon as it is ready. Its numbers are not checked
+    first, because the check made people wait 3 to 12 seconds."""
     voice = cfg.get("deepgram_voice", ASSISTANT_DEFAULTS["deepgram_voice"])
     url = f"https://api.deepgram.com/v1/speak?model={voice}&encoding=mp3"
     body, ctype = _post(url, {"Authorization": "Token " + _key("deepgram_key"),
@@ -187,9 +187,9 @@ def speak(text, cfg, check=False):
     return body, (ctype or "audio/mpeg")
 
 
-# The voice varies from one recording to the next: about 1 in 10 dropped the last digit of a room
-# number, and some said "seven hundred" for 7:53. So a recording with a time, code or phone number is
-# transcribed before it is played, and made again if the numbers are wrong or a time has a pause in it.
+# ONLY FOR TESTS, never for a live answer. The voice varies from one recording to the next: about 1 in 10
+# dropped the last digit of a room number, and some said "seven hundred" for 7:53. speak_checked transcribes
+# a recording with a time, code or phone number, and makes it again if the numbers are wrong or a time has a pause in it.
 NUMBER_WORDS = set("zero oh one two three four five six seven eight nine ten eleven twelve thirteen "
                    "fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty "
                    "hundred thousand".split())
@@ -936,7 +936,7 @@ def ask(history, cfg, calendar=None, playing=""):
                         json.dumps(payload).encode("utf-8"), timeout=45)
         resp = json.loads(body)
         used = resp.get("usage") or {}
-        print(now.strftime("%m-%d %H:%M:%S"), f"Claude {time.time() - began:.1f} s, request {len(parts) + 1}, "
+        print(f"Claude {time.time() - began:.1f} s, request {len(parts) + 1}, "
               f"{used.get('cache_read_input_tokens') or 0} tokens from cache, {used.get('cache_creation_input_tokens') or 0} new to cache, "
               f"{used.get('output_tokens') or 0} written")
         count_spend(cfg, resp.get("usage") or {}, now)

@@ -8,6 +8,6 @@ while true; do
   python server.py
   code=$?
   [ "$code" -eq 130 ] && exit 0
-  echo "Server stopped (code $code). Restarting in 5 seconds. Press CTRL+c to stop."
+  echo "$(date '+%m-%d %H:%M:%S') Server stopped (code $code). Restarting in 5 seconds. Press CTRL+c to stop."
   sleep 5
 done

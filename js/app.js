@@ -22,13 +22,13 @@ function manualWake() {
 document.addEventListener("keydown", e => {
   if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;   // typing a name on the voice screen
   e.preventDefault();
+  if (state !== "off" && touchStopsMusic()) return;
   if (state === "busy" && speaking) { interruptSpeech(); beginCapture("button"); return; }   // the button cuts an answer short
   manualWake();
 });
 document.addEventListener("click", () => {
   if (state === "off") return;
-  if (music && music.blocked) { startPlayback(); return; }        // Chrome wanted a tap first
-  if (music && !music.paused && state === "listening") { stopMusic(); return; }   // touch stops the song
+  if (touchStopsMusic()) return;                                  // a touch always stops the song
   if (state === "busy" && speaking) { interruptSpeech(); beginCapture("button"); return; }   // touch cuts an answer short
   manualWake();
 });
@@ -73,12 +73,15 @@ setInterval(() => {
 
 setInterval(() => {
   if (DEBUG) $("rot").textContent = rotationWhy(Date.now());
-  if (state !== "listening" || music || (current !== "home" && current !== "cal")) return;
+  if (state !== "listening" || musicOn() || (current !== "home" && current !== "cal")) return;
   const now = Date.now();
   if (now < holdCalUntil || now - lastUse < PAUSE_AFTER_USE_MS) return;
   if (now - lastSwitch >= ROTATE_MS) show(current === "home" ? "cal" : "home", true);
 }, 1000);
 
+setInterval(() => { if (state !== "off") watchMusic(); }, 1000);
+setInterval(checkScreen, 30000);
+setInterval(() => requestAnimationFrame(() => { lastFrame = Date.now(); }), 5000);   // only runs while Chrome really draws
 tickClock(); setInterval(tickClock, 15000);
 loadCalendar(); setInterval(loadCalendar, 60000);
 
@@ -105,6 +108,8 @@ const ready = (async () => {
     if (c.wake_word === false) WAKE_ON = false;
     if (c.wake_threshold) THRESHOLD = Number(c.wake_threshold);
     if (c.wake_confirm_threshold) MAYBE_THRESHOLD = Math.min(Number(c.wake_confirm_threshold), THRESHOLD);
+    if (c.music_wake_threshold) MUSIC_MAYBE = Number(c.music_wake_threshold);
+    if (c.music_stall_seconds) MUSIC_STALL_MS = Number(c.music_stall_seconds) * 1000;
     if (c.rotate_seconds) ROTATE_MS = Number(c.rotate_seconds) * 1000;
     if (c.fade_seconds) FADE_S = Number(c.fade_seconds);
     if (c.pause_rotation_after_use_seconds) PAUSE_AFTER_USE_MS = Number(c.pause_rotation_after_use_seconds) * 1000;
@@ -130,7 +135,7 @@ function goFullScreen() {
 document.addEventListener("click", goFullScreen, true);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
-$("start").addEventListener("click", e => { e.stopPropagation(); startDisplay(); }, true);
+$("start").addEventListener("click", e => { if (state !== "off") return; e.stopPropagation(); startDisplay(); }, true);   // while it fades away, a tap belongs to the next screen
 checkForUpdate(); setInterval(checkForUpdate, PAGE_CHECK_MS);
 startByItself();
 async function startDisplay() {

@@ -1,11 +1,19 @@
 // ---------------------------------------------------------------- health reports
-// Every minute the page tells the server it is alive (for Healthchecks.io), and
+// Every minute the page tells the server it is alive (for Healthchecks.io), but only while a screen is
+// really showing and its clock is right. A blank or frozen page stops the check-ins, and the family is alerted. Also,
 // the family is told if the charger comes unplugged for more than a minute.
 let healthStarted = false;
 function startHealthReports() {
   if (healthStarted) return;
   healthStarted = true;
-  const beat = () => fetch("/api/heartbeat", { method: "POST", body: state + (awake && !awake.released ? " screen-on " : " screen-may-sleep ") + (loadedPage ? loadedPage.version : ""), signal: withTimeout(10000) }).catch(() => {});
+  let told = "";
+  const beat = () => {
+    const why = pageProblem();
+    if (why !== told) logEvent(why ? "check-ins stopped: " + why : "check-ins started again");
+    told = why;
+    if (!why) sendBeat();
+  };
+  const sendBeat = () => fetch("/api/heartbeat", { method: "POST", body: state + " " + (SCREEN_NAMES[current] || current) + (awake && !awake.released ? " screen-on " : " screen-may-sleep ") + (loadedPage ? loadedPage.version : ""), signal: withTimeout(10000) }).catch(() => {});
   beat(); setInterval(beat, 60000);
   if (!navigator.getBattery) return;
   navigator.getBattery().then(b => {

@@ -11,7 +11,9 @@ Then open http://localhost:8080 in a browser (full screen on the Pi).
 import html
 import hashlib
 import json
+import os
 import re
+import signal
 import urllib.parse
 import sys
 import threading
@@ -49,6 +51,8 @@ DEFAULTS = {
     "auto_reload": False,               # True = the display page reloads itself after an update
     "calendar_hold_seconds": 45,        # "show me the calendar" keeps it up this long
     "followup_seconds": 4.0,            # after an answer, listen this long for a follow-up without "Hey Claude" (0 = off)
+    "music_wake_threshold": 0.25,       # softer wake score needed while a song plays, because she sings along
+    "music_stall_seconds": 10,          # stop a song that hasn't moved for this long
     "claude_daily_alert": 5.0,          # tell the family when a day's questions cost more than this (0 = never)
     "deepgram_low_balance": 10.0,       # tell the family when less than this many dollars is left
     **assistant.ASSISTANT_DEFAULTS,
@@ -518,8 +522,37 @@ def log_audio(trigger, seconds, false_alarm):
 
 
 def log_time(text):
-    """How long each step took, for server.log. Never what was said."""
-    print(datetime.now(ZoneInfo(TZNAME)).strftime("%m-%d %H:%M:%S"), text)
+    """How long each step took, for server.log. Never what was said. StampedLog adds the time."""
+    print(text)
+
+
+class StampedLog:
+    """Puts the date and time in front of every line of server.log, errors included, and writes it at once."""
+    lock = threading.Lock()
+
+    def __init__(self, out):
+        self.out, self.part = out, threading.local()
+
+    def write(self, text):
+        lines = (getattr(self.part, "text", "") + str(text)).split("\n")
+        self.part.text = lines.pop()        # not a whole line yet
+        if lines:
+            stamp = datetime.now(ZoneInfo(TZNAME)).strftime("%m-%d %H:%M:%S ")
+            with StampedLog.lock:
+                self.out.write("".join(stamp + x + "\n" for x in lines))
+                self.out.flush()
+        return len(str(text))
+
+    def flush(self):
+        self.out.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
+def asked_to_stop(*_):
+    print("Server asked to stop.")
+    os._exit(143)
 
 
 DEBUG_AUDIO = HERE / "debug-audio"    # the last few recordings made with ?debug=1; private, never in the zip
@@ -667,7 +700,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "rotate_seconds", "fade_seconds",
                     "pause_rotation_after_use_seconds", "calendar_hold_seconds",
-                    "answer_after_seconds", "patience_seconds", "followup_seconds"]
+                    "answer_after_seconds", "patience_seconds", "followup_seconds",
+                    "music_wake_threshold", "music_stall_seconds"]
             vals = {k: self.cfg.get(k, DEFAULTS.get(k, 0.5)) for k in keys}
             saved = assistant.load_secrets().get("wake_threshold", "")
             if saved:
@@ -761,8 +795,11 @@ class Handler(BaseHTTPRequestHandler):
                 msg = "Test notification sent. Check your phone." if ok else \
                     "Could not send. Save a channel name first, and check the tablet's internet."
                 self.send(200, setup_page(msg, self.calendar, self.sheet).encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/log":         # music and screen changes, one line each
+                log_time(re.sub(r"[\x00-\x1f\x7f]+", " ", self.body().decode("utf-8", "replace"))[:200])
+                self.send_json(200, {"ok": True})
             elif path == "/api/heartbeat":
-                Handler.page_running = self.body().decode("utf-8", "replace")[:60]
+                Handler.page_running = self.body().decode("utf-8", "replace")[:80]
                 Handler.last_beat = time.time()
                 self.send_json(200, {"ok": True})
             elif path == "/api/reload-result":
@@ -830,6 +867,9 @@ class Handler(BaseHTTPRequestHandler):
                 n = {k: float(t.get(k) or 0) for k in ("pause", "heard", "answered", "voice", "total")}
                 log_time(f"ANSWER {n['total']:.1f} s after she stopped talking: waiting for a pause {n['pause']:.1f}, "
                          f"speech-to-text {n['heard']:.1f}, Claude {n['answered']:.1f}, first voice audio {n['voice']:.1f}")
+                if "gap" in t:
+                    log_time(f"VOICE LAG {float(t['gap'] or 0):.1f} s from answer received to first audio playing"
+                             + (" (the tablet's own voice, Deepgram's didn't come)" if t.get("own") else ""))
                 self.send_json(200, {"ok": True})
             elif path == "/api/voices":
                 v = json.loads(self.body() or b"{}")
@@ -856,8 +896,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/speak":
                 req = json.loads(self.body() or b"{}")
                 began = time.time()
-                audio, ctype = assistant.speak(req.get("text", ""), self.cfg, bool(req.get("check")))
-                log_time(f"voice {time.time() - began:.1f} s" + (", numbers checked" if ctype == "audio/wav" else ""))
+                audio, ctype = assistant.speak(req.get("text", ""), self.cfg)
+                log_time(f"voice {time.time() - began:.1f} s")
                 self.send(200, audio, ctype)
             else:
                 self.send(404, b"Not found", "text/plain")
@@ -975,10 +1015,8 @@ def background_jobs():
 
 
 def main():
-    try:                       # write each line to server.log at once, not in big batches
-        sys.stdout.reconfigure(line_buffering=True)
-    except AttributeError:
-        pass
+    sys.stdout, sys.stderr = StampedLog(sys.stdout), StampedLog(sys.stderr)
+    signal.signal(signal.SIGTERM, asked_to_stop)
     cfg = load_config()
     global TZNAME
     TZNAME = cfg.get("timezone", TZNAME)

@@ -6,7 +6,7 @@ const PAGE_CHECK_MS = 60000, RELOAD_QUIET_MS = 120000, RELOAD_TRIES = 3;
 let loadedPage = null, lastSeenVersion = "", reloading = false;
 
 function quietNow() {
-  return state === "listening" && !music && !reloading
+  return state === "listening" && !musicOn() && !reloading
     && (current === "home" || current === "cal") && Date.now() - lastUse > RELOAD_QUIET_MS;
 }
 async function checkForUpdate() {

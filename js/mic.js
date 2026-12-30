@@ -66,6 +66,9 @@ async function restartMic(why) {
 
 const rms = c => { let s = 0; for (const v of c) s += v * v; return Math.sqrt(s / c.length); };
 
+// How strong a soft wake must be. Higher during a song, because she sings along. A learned voice doesn't need it.
+const maybeBar = () => musicOn() ? Math.max(MAYBE_THRESHOLD, Math.min(MUSIC_MAYBE, THRESHOLD)) : MAYBE_THRESHOLD;
+
 async function drain() {
   draining = true;
   try {
@@ -129,7 +132,7 @@ async function drain() {
           burstPeak = 0;
         }
         if (score >= THRESHOLD && Date.now() > cooldownUntil) beginCapture("wake");
-        else if (score >= MAYBE_THRESHOLD && Date.now() > cooldownUntil) beginCapture("maybe");
+        else if (score >= maybeBar() && Date.now() > cooldownUntil) beginCapture("maybe");
       } else {
         question.push(chunk);
         const now = Date.now(), since = now - qStart;
@@ -177,7 +180,7 @@ async function startPeek() {
         question = []; backToListening(true); cooldownUntil = Date.now() + 1500; return;
       }
       mode = "wake";   // confirmed: carry on as a normal question
-      if (music) { musicStoppedForQuestion = true; stopMusic(true); }
+      if (musicOn()) stopMusic("stopped (Hey Claude)", true);
       $("listenText").textContent = "I'm listening."; $("heard").textContent = ""; show("listen");
     }
     if (peekFor === forVoice) {
@@ -202,9 +205,8 @@ function beginCapture(how) {
   // room, which often sounds a little like the wake word, can't take it away.
   mode = how; prompted = false;
   // Any new question ends the song (the family's choice), so it never starts again by itself.
-  // A soft wake only pauses it, in case it was the TV; the check below decides.
-  if (music && how === "maybe") duckMusic(true);
-  else if (music) { musicStoppedForQuestion = true; stopMusic(true); }
+  // A soft wake leaves it alone, at full volume: it is often just singing. It ends once the check hears "Hey Claude".
+  if (how !== "maybe" && musicOn()) stopMusic("stopped (Hey Claude)", true);
   question = (how === "wake" || how === "maybe") ? preroll.slice() : [];
   preroll = [];
   qStart = Date.now(); lastVoice = qStart; heardSpeech = false;

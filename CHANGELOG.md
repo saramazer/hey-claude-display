@@ -1,5 +1,26 @@
 # Changelog
 
+## December 30, 2026
+
+### Added
+- `server.log` has the date and time on every line, and records songs starting and stopping, screen changes, and
+  the time from an answer arriving to the voice starting (`VOICE LAG`). It never records what was said.
+- The page checks every 30 seconds that a screen is really showing, and goes back to the main screen if not.
+- `music_wake_threshold` and `music_stall_seconds` in `config.json`.
+
+### Changed
+- **The voice starts sooner.** Recordings with numbers are no longer transcribed and checked before they play. On our
+  tablet that check took 3.7 seconds in a typical case, against 1.2 without it. The voice can now and then get a
+  number wrong, but the screen shows it as written. The check is still in `assistant.py`, for tests only.
+- A short first sentence gets its own recording, so it doesn't wait for the next one.
+- Singing along no longer turns the music down, and it takes a clearer "Hey Claude" to wake the display during a song.
+- Check-ins to Healthchecks.io stop if no screen is showing or the clock is stuck, so the family is alerted.
+
+### Fixed
+- **Music that wouldn't stop.** Taps and the button could be ignored while a possible "Hey Claude" was being checked, or
+  while a song was slow to start. Now they always stop it.
+- A song that stalls is stopped, instead of leaving a black screen.
+
 ## December 27, 2026 (later update)
 
 ### Added

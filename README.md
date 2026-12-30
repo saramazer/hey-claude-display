@@ -96,10 +96,30 @@ recognized less reliably on our tablet, so we went back. Yours may differ.
   minute, or if Claude or the speech-to-text service keeps failing. Notifications that
   can't be sent are retried for up to a day.
 - **Healthchecks.io (optional):** paste a ping link on /setup. The display checks in every
-  5 minutes while the page is running, and Healthchecks.io alerts you if it goes silent
-  (set the period to 5 minutes and the grace time to 10).
+  5 minutes while a screen is really showing and its clock is right, and Healthchecks.io alerts you if
+  it goes silent (set the period to 5 minutes and the grace time to 10).
 - **Remote fixes:** Tailscale plus SSH in Termux (`pkg install openssh`, key login only)
   lets the family update or restart it from home.
+
+### If the screen goes black or the music won't stop
+
+- **Music:** a tap or the button always stops a song. A song that doesn't move for 10 seconds is stopped too.
+- **Blank screen:** the page checks itself every 30 seconds and goes back to the main screen if nothing is
+  showing. It can't tell when Chrome says it is drawing but the screen is black. If that happens, go to the
+  tablet's home screen and open the display again.
+- **Stray touches:** Android's app pinning (screen pinning) keeps a touch from leaving the display. It turns
+  off when the tablet restarts.
+- **`server.log`** has the date and time of each song start and stop, screen change and blank screen fix.
+  Song titles are in it, but never what was said.
+
+### How long the voice takes
+
+The answer shows on the screen as soon as it arrives. The voice starts when the first sentence's recording
+is ready, while the others load. Each answer adds a line like `VOICE LAG 1.2 s from answer received to first
+audio playing` to `server.log`.
+
+Spoken numbers are not checked before they play, because that added seconds to each answer. The voice can
+now and then get a number wrong. The screen shows the number as it was written.
 
 ### After the tablet restarts
 
@@ -182,6 +202,8 @@ Everything personal lives in `config.json`, not in the code:
 | `patience_seconds` | How long to wait after one that sounds unfinished (default 3). Raise it if the person needs more time |
 | `followup_seconds` | How long to listen for a follow-up after an answer, without the wake word (default 4). `0` turns it off |
 | `calendar_hold_seconds` | How long the calendar stays up when the person asks for it (default 45) |
+| `music_wake_threshold` | The soft wake level while a song plays (default 0.25). Higher, so singing along doesn't wake it |
+| `music_stall_seconds` | Stop a song that hasn't moved for this long (default 10) |
 | `auto_reload` | Experimental, default `false`. `true` lets the page reload itself after an update. See "Reload without a tap" |
 | `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
@@ -290,8 +312,7 @@ many people as you like. Learned voices are saved only on the tablet, in
 - **The question's text** (not the audio) goes to **Claude** for an answer, together with the
   family's sheet and part of the calendar, with full addresses: the next 14 days, then medical visits and the
   next one of each other event, up to about four months ahead.
-- **The answer's text** goes to **Deepgram** to be spoken aloud. If it has a time, code or phone
-  number, the recording Deepgram made is sent back to it to check that the numbers are right.
+- **The answer's text** goes to **Deepgram** to be spoken aloud.
 - **Notifications** go through **ntfy** to the family's phones.
 - **Weather (only if you turn it on):** the latitude and longitude in `config.json`, rounded to
   two decimals, go to **Open-Meteo**. Nothing about the person or the question is sent.

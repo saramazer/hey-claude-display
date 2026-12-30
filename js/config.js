@@ -6,6 +6,8 @@ let THRESHOLD = 0.5;          // can be set as wake_threshold in config.json
 // speech-to-text then hears "Hey Claude" in the recording. This catches the
 // first "Hey Claude" without letting the TV wake the display.
 let MAYBE_THRESHOLD = 0.15;
+let MUSIC_MAYBE = 0.25;        // while a song plays the softer score must reach this, because she sings along (music_wake_threshold)
+let MUSIC_STALL_MS = 10000;     // a song that doesn't move for this long is stopped (music_stall_seconds)
 let WAKE_NAME = "Hey Claude";  // shown on screen; follows whichever model loads
 const PREROLL_CHUNKS = 26;        // ~2 s kept from before the wake word fires: a learned voice can match a little late
 let END_SILENCE_MS = 1000;        // quiet this long ends a finished-sounding question (answer_after_seconds)
@@ -38,6 +40,14 @@ const status = t => {
   if (t) { statusLog.push(t); statusLog = statusLog.slice(-5); }
   $("status").textContent = statusLog.join("\n");
 };
+// One line in server.log, in the order things happened. Never what was said.
+let logLine = Promise.resolve(), logWaiting = 0;
+function logEvent(text) {
+  if (logWaiting >= 50) return;       // the server isn't answering: don't pile up
+  logWaiting++;
+  logLine = logLine.then(() => { const c = new AbortController(); setTimeout(() => c.abort(), 5000);
+    return fetch("/api/log", { method: "POST", body: text, signal: c.signal, keepalive: true }); }).catch(() => {}).then(() => { logWaiting--; });
+}
 const cat = (a, b) => { const c = new Float32Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
