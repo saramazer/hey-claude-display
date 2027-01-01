@@ -40,6 +40,7 @@ DEFAULTS = {
     "refresh_minutes": 5,
     "port": 8080,
     "calendar_days_for_answers": 120,   # how far ahead Claude can see appointments
+    "calendar_past_days": 365,          # how far back, for "When did I last see ...?" (0 = not at all)
     "wake_confirm_threshold": 0.15,     # softer wake score, confirmed by the speech-to-text
     "wake_word": True,                  # False = button only: no audio is sent unless the button is pressed
     "show_sending_indicator": True,     # small "Sending" light while audio is recorded and sent
@@ -328,12 +329,82 @@ def for_claude(events, today, full_days=14, limit=25):
     keep = {id(e) for e in ranked[:limit]}
     return [e for e in events if id(e) in keep]
 
+
+# For "When did I last see ...?". Everyday things are left out, unless the title also says it is medical.
+ROUTINE = re.compile(r"\bhair|\bsalon|\bsenior cent|\b(lunch|brunch|dinner|breakfast|supper|meals?|coffee)\b|\bshower|\blaundry|"
+                     r"\bhousekeep|\bbirthday|\banniversary|\breminder", re.I)
+
+
+PLACEHOLDER = re.compile(r"\b(jane|john) doe\b", re.I)     # a test entry, not a real visit
+
+
+def someone_elses(title):
+    """True for a title like "Alex - Dr. Lee" or "Blood test for Alex": a family member's own appointment."""
+    p = assistant.PROFILE
+    if re.search(rf"\b{re.escape(p['name'])}\b", title, re.I):
+        return False
+    people = set(re.findall(r"\b[A-Z][a-z]+\b", p["about"])) - set(re.findall(r"\w+", p["staff"])) - {"She", "He", "Her", "His", "They", "Their", "The"}
+    names = "|".join(re.escape(n) for n in sorted(people | set(p["family"])) if n)
+    return bool(names and re.search(rf"^\W*(?:{names})\b|\bfor (?:{names})\b", title, re.I))
+
+
+def past_for_claude(text, cfg, now=None, limit=15):
+    """Appointments that are over, newest first, as plain lines with their dates. An event is here from the
+    moment it leaves the calendar screen. The same title is listed once, with its latest date. Medical ones
+    are never cut by the limit first. Repeating events count only if they are medical."""
+    tz = ZoneInfo(cfg["timezone"])
+    now = now or datetime.now(tz)
+    days = int(cfg.get("calendar_past_days", 365))
+    found = [(local, ev) for local, ev in all_occurrences(parse_events(text, tz), tz, now)
+             if is_over(local, ev, now) and local.date() >= now.date() - timedelta(days=days)]
+    found.sort(key=lambda p: p[0], reverse=True)
+    seen, medical, other = set(), [], []
+    for local, ev in found if days > 0 else []:
+        title = " ".join(ev["summary"].split())
+        if not title or title.lower() in seen or PLACEHOLDER.search(title) or someone_elses(title):
+            continue
+        # Plain "appointment" doesn't count as medical here: "Hair appointment" is routine.
+        doctor = bool(MEDICAL.search(re.sub(r"\bappointments?\b", "", title, flags=re.I)))
+        if not doctor and (ROUTINE.search(title) or ev["repeats"] or ev["all_day"]):
+            continue
+        seen.add(title.lower())
+        (medical if doctor else other).append((local, title))
+    keep = sorted((medical + other)[:limit], key=lambda p: p[0], reverse=True)
+    return [f"{d.strftime('%A, %B')} {d.day}, {d.year}: {title}" for d, title in keep]
+
+
 def first_line(text):
     for line in text.split("\n"):
         line = re.sub(r"<[^>]+>", "", line).strip()
         if line:
             return line
     return ""
+
+
+def all_occurrences(events, tz, window_end):
+    """Every event up to window_end as (local start, event), repeating ones once for each time."""
+    # A changed single visit of a repeating appointment replaces the original.
+    overrides = {(e["uid"], e["recurrence_id"].astimezone(timezone.utc))
+                 for e in events if e["recurrence_id"] is not None}
+    for ev in events:
+        if ev["status"] == "CANCELLED":
+            continue
+        ev["repeats"] = bool(ev["rrule"]) or ev["recurrence_id"] is not None
+        skip = {x.astimezone(timezone.utc) for x in ev["exdates"]}
+        for occ in occurrences(ev, window_end):
+            utc = occ.astimezone(timezone.utc)
+            if utc in skip:
+                continue
+            if ev["recurrence_id"] is None and (ev["uid"], utc) in overrides:
+                continue
+            local = occ if ev["all_day"] else occ.astimezone(tz)
+            if local <= window_end:
+                yield local, ev
+
+
+def is_over(local, ev, now):
+    """A timed visit stays on the calendar screen until an hour after it starts, an all-day event until midnight."""
+    return local.date() < now.date() or (not ev["all_day"] and local < now - timedelta(hours=1))
 
 
 def build_week(text, cfg, now=None):
@@ -343,30 +414,8 @@ def build_week(text, cfg, now=None):
     window_end = datetime.combine(
         today + timedelta(days=int(cfg["days_ahead"])), datetime.max.time(), tz)
 
-    events = parse_events(text, tz)
-    # A changed single visit of a repeating appointment replaces the original.
-    overrides = {(e["uid"], e["recurrence_id"].astimezone(timezone.utc))
-                 for e in events if e["recurrence_id"] is not None}
-
-    found = []
-    for ev in events:
-        if ev["status"] == "CANCELLED":
-            continue
-        skip = {x.astimezone(timezone.utc) for x in ev["exdates"]}
-        for occ in occurrences(ev, window_end):
-            utc = occ.astimezone(timezone.utc)
-            if utc in skip:
-                continue
-            if ev["recurrence_id"] is None and (ev["uid"], utc) in overrides:
-                continue
-            local = occ if ev["all_day"] else occ.astimezone(tz)
-            if local.date() < today or local > window_end:
-                continue
-            # Keep a timed visit on screen until an hour after it starts.
-            if not ev["all_day"] and local < now - timedelta(hours=1):
-                continue
-            found.append((local, ev))
-
+    found = [(local, ev) for local, ev in all_occurrences(parse_events(text, tz), tz, window_end)
+             if not is_over(local, ev, now)]
     found.sort(key=lambda p: (p[0].date(), not p[1]["all_day"], p[0]))
     out = []
     for local, ev in found[: int(cfg["max_events"])]:
@@ -489,6 +538,18 @@ class Calendar:
             when = f"{day}, {e['date_label']}" + ("" if e["time_label"] == "All day" else f" at {e['time_label']}")
             out.append(f"{when}: {e['title']}." + (f" {e['full_detail']}" if e["full_detail"] else ""))
         return out
+
+    def past(self):
+        """Appointments that are over, for Claude only. Never shown on a screen."""
+        with self.lock:
+            text = self.text
+        if not self.url() or not text:
+            return []
+        try:
+            return past_for_claude(text, self.cfg)
+        except Exception as e:      # an odd old event must never stop an answer
+            print("Could not read past appointments:", e)
+            return []
 
     def status(self):
         if not self.url():
@@ -842,7 +903,8 @@ class Handler(BaseHTTPRequestHandler):
                 days = int(self.cfg.get("calendar_days_for_answers", 120))
                 try:
                     answer = assistant.ask(req.get("history", []), self.cfg,
-                                           self.calendar.upcoming(days=days), req.get("playing", ""))
+                                           self.calendar.upcoming(days=days), req.get("playing", ""),
+                                           self.calendar.past())
                     assistant.service_result("Claude", True)
                 except Exception as e:
                     told = assistant.service_result("Claude", False, e)

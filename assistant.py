@@ -389,7 +389,7 @@ def weekday_table(today, days):
     return "\n".join(f"- {day}: " + "; ".join(m + " " + ", ".join(n) for m, n in months.items()) for day, months in rows.items())
 
 
-def system_prompt(cfg, now, calendar=None):
+def system_prompt(cfg, now, calendar=None, past=()):
     name = cfg.get("name", ASSISTANT_DEFAULTS["name"])
     data, rows = _load_answers(now.date())
     qa = "\n".join(f"- [{t}] Q: {q}\n  A: {a}" for t, q, a in rows)
@@ -406,6 +406,16 @@ def system_prompt(cfg, now, calendar=None):
         cal = f"Nothing is on her calendar for the next {days} days."
     else:
         cal = "\n".join("- " + c for c in calendar)
+    if past:
+        cal += f"""
+
+Past appointments from the same calendar, newest first. These are over. Use them only when she asks about the \
+past, like "When did I last see ...?" or "Did I already see ...?", and never for what is next or still to come. \
+The answers and schedule above may also give a last visit. For the same person, if the two dates are different, \
+use whichever is more recent. Match by the person's name, or by what kind of doctor they are. Say the weekday, \
+month and day, and the year only if it was more than six months ago. This list is not complete: if someone isn't in it or in the answers above, never \
+say she hasn't seen them, treat it as a question that is not covered here:
+""" + "\n".join("- " + p for p in past)
     fam_or, staff = family_or(), PROFILE["staff"]
     full = now.date() + timedelta(days=14)     # the same 14 days as for_claude() in server.py
     return f"""You are the voice of a kitchen display for {name}. {PROFILE["about"]} \
@@ -893,9 +903,10 @@ def wants_calendar(question):
     return q in said or bool(SHOW_CALENDAR.fullmatch(q))
 
 
-def ask(history, cfg, calendar=None, playing=""):
+def ask(history, cfg, calendar=None, playing="", past=()):
     """history: list of {"role": "user"|"assistant", "content": str}.
-    playing: the song paused while she talks, if any."""
+    playing: the song paused while she talks, if any.
+    past: appointments that are over, newest first, as lines of text."""
     now = datetime.now(ZoneInfo(cfg.get("timezone", "America/New_York")))
     headers = {"x-api-key": _key("anthropic_key"),
                "anthropic-version": "2023-06-01",
@@ -907,7 +918,7 @@ def ask(history, cfg, calendar=None, playing=""):
         return "Here's your calendar. <screen name=\"calendar\"/>"
     notified = False
     parts = []             # what Claude wrote in each round, before and after tool calls
-    system = not_the_same(tag_codes(system_prompt(cfg, now, calendar)))
+    system = not_the_same(tag_codes(system_prompt(cfg, now, calendar, past)))
     codes = set(re.findall(r"<digits>(\d{4})</digits>", system))
     asked_again, rounds = False, 3
     while rounds:

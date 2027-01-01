@@ -204,6 +204,7 @@ Everything personal lives in `config.json`, not in the code:
 | `calendar_hold_seconds` | How long the calendar stays up when the person asks for it (default 45) |
 | `music_wake_threshold` | The soft wake level while a song plays (default 0.25). Higher, so singing along doesn't wake it |
 | `music_stall_seconds` | Stop a song that hasn't moved for this long (default 10) |
+| `calendar_past_days` | How far back it looks for "When did I last see ...?" (default 365). `0` turns it off |
 | `auto_reload` | Experimental, default `false`. `true` lets the page reload itself after an update. See "Reload without a tap" |
 | `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
@@ -282,6 +283,15 @@ removes the tablet's own voice and music from the microphone. In a short test on
 through a little clearer without it, but "Hey Claude, stop" took three tries over a song, so the normal
 page keeps it on.
 
+### "When did I last see ...?"
+
+The display looks back a year in the calendar, so a visit only has to be written down once. Put the doctor's
+name in the title. Claude gets up to 15 past appointments, each title once with its latest date. Left out are
+hair, lunch, showers, birthdays, other repeating events that aren't medical, and a family member's own
+appointments (a title that starts with their name, or ends with "for" and their name). If the sheet also
+gives a last visit, the more recent date is used. An appointment moves to this list when it leaves the
+calendar screen, an hour after it starts. Delete visits that were canceled, or they will count as done.
+
 ### Appointments that are easy to answer from
 
 Titles work best as who, what, then the doctor, like "Mom - Eye doctor, Dr. Lee". Put who is driving on
@@ -311,7 +321,8 @@ many people as you like. Learned voices are saved only on the tablet, in
   sends more of these short checks.
 - **The question's text** (not the audio) goes to **Claude** for an answer, together with the
   family's sheet and part of the calendar, with full addresses: the next 14 days, then medical visits and the
-  next one of each other event, up to about four months ahead.
+  next one of each other event, up to about four months ahead. Up to 15 past appointments from the last year go
+  too, with only their titles and dates.
 - **The answer's text** goes to **Deepgram** to be spoken aloud.
 - **Notifications** go through **ntfy** to the family's phones.
 - **Weather (only if you turn it on):** the latitude and longitude in `config.json`, rounded to

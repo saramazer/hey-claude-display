@@ -1,5 +1,12 @@
 # Changelog
 
+## January 1, 2027
+
+### Added
+- **"When did I last see ...?"** is answered from the calendar, looking back a year (`calendar_past_days`). Claude gets
+  up to 15 past appointments, titles and dates only, apart from the coming ones. Everyday events are left out.
+  If the sheet and the calendar give different dates, the more recent one is used. The calendar screen is unchanged.
+
 ## December 30, 2026
 
 ### Added
