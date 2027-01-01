@@ -61,7 +61,7 @@ function rotationWhy(now) {   // for ?debug=1: why the screens are or aren't tak
   if (current !== "home" && current !== "cal") return `not switching: on the ${current} screen`;
   if (now < holdCalUntil) return `calendar held ${Math.ceil((holdCalUntil - now) / 1000)}s more`;
   if (now - lastUse < PAUSE_AFTER_USE_MS) return `paused after use, ${Math.ceil((PAUSE_AFTER_USE_MS - (now - lastUse)) / 1000)}s more`;
-  return `next switch in ${Math.max(0, Math.ceil((ROTATE_MS - (now - lastSwitch)) / 1000))}s`;
+  return `next switch in ${Math.max(0, Math.ceil((ROTATE_MS[current] - (now - lastSwitch)) / 1000))}s`;
 }
 // ---------------------------------------------------------------- calendar screen
 const PARTS = h => h < 12 ? "Morning" : h < 17 ? "Afternoon" : h < 21 ? "Evening" : "Night";

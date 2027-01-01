@@ -26,11 +26,13 @@ async function askYes() {
 }
 
 let turn = 0;   // goes up when a touch ends a song, so a recording still being checked is dropped
+// goHome "stay": it wasn't "Hey Claude" after all, so the calendar keeps the rest of its turn.
 function backToListening(goHome) {
   state = "listening"; raw = new Float32Array(0); resetWake();
   cooldownUntil = Date.now() + 800; warm = 12; mode = "wake";
   $("more").textContent = "";
-  if (goHome || !$("aa").textContent) { restScreen(); history = []; }
+  if (goHome === "stay" && current === "cal") history = [];
+  else if (goHome || !$("aa").textContent) { restScreen(); history = []; }
   else if (current === "listen") show("answer");   // a follow-up that turned out to be noise
 }
 
@@ -105,7 +107,7 @@ async function finishQuestion() {
     }
     if (how === "maybe" && !wakeHeard(heard)) {   // not "Hey Claude" after all: go back quietly
       if (DEBUG) status(`not the wake word: "${heard.slice(0, 40)}"`);
-      backToListening(true);
+      backToListening("stay");
       cooldownUntil = Date.now() + 1500;   // don't keep re-checking the same conversation
       return;
     }

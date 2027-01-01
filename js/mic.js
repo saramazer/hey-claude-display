@@ -177,7 +177,7 @@ async function startPeek() {
       }
       if (!wakeHeard(d.text || "")) {
         if (DEBUG) status(`not the wake word: "${(d.text || "").slice(0, 40)}"`);
-        question = []; backToListening(true); cooldownUntil = Date.now() + 1500; return;
+        question = []; backToListening("stay"); cooldownUntil = Date.now() + 1500; return;
       }
       mode = "wake";   // confirmed: carry on as a normal question
       if (musicOn()) stopMusic("stopped (Hey Claude)", true);

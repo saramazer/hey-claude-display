@@ -2,9 +2,9 @@
 // the tablet turns on. If the display's page can't be reached, it shows "Starting up" instead of Chrome's
 // error page, and opens the display by itself as soon as the server answers. It never saves old pages.
 const STARTING = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#12263F">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><meta name="theme-color" content="#12263F">
 <title>Starting up</title><style>
-html, body { height: 100%; margin: 0; } body { background: #12263F; color: #fff; font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
+html, body { height: 100%; margin: 0; touch-action: none; } body { background: #12263F; color: #fff; font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
 display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 0 6vw; box-sizing: border-box; }
 #big { font-size: 12vh; font-weight: 700; } #sub { font-size: 5.5vh; margin-top: 3vh; color: #D5DEEA; }
 </style></head><body><div id="big">Starting up</div><div id="sub">One moment, please.</div><script>

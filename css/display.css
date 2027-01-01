@@ -1,6 +1,6 @@
   /* Colors from the "ask me anything" mockup */
   :root { --bg: #12263F; --panel: #24456B; --text: #FFFFFF; --soft: #D5DEEA; --accent: #FFD166; }
-  html, body { margin: 0; height: 100%; overflow: hidden; }
+  html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; }   /* no pinch or double-tap zoom; taps still work */
   body { font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
          background: var(--bg); color: var(--text); user-select: none; }
   /* Screens cross-fade. --fade is short for answers and long (2.5 s) when the

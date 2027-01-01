@@ -46,7 +46,8 @@ DEFAULTS = {
     "show_sending_indicator": True,     # small "Sending" light while audio is recorded and sent
     "answer_after_seconds": 1.0,        # quiet after a finished-sounding question before it answers
     "patience_seconds": 3.0,            # quiet allowed after an unfinished one ("When is my..."); raise if she needs longer
-    "rotate_seconds": 45,               # main screen and calendar screen take turns
+    "home_seconds": 30,                 # the main screen and the calendar take turns: this long for the main screen,
+    "calendar_seconds": 60,             # and this long for the calendar
     "fade_seconds": 2.5,
     "pause_rotation_after_use_seconds": 30,
     "auto_reload": False,               # True = the display page reloads itself after an update
@@ -759,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 resp.close()
         elif path == "/api/config":
-            keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "rotate_seconds", "fade_seconds",
+            keys = ["wake_threshold", "wake_confirm_threshold", "wake_word", "show_sending_indicator", "home_seconds", "calendar_seconds", "fade_seconds",
                     "pause_rotation_after_use_seconds", "calendar_hold_seconds",
                     "answer_after_seconds", "patience_seconds", "followup_seconds",
                     "music_wake_threshold", "music_stall_seconds"]
@@ -972,6 +973,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 PAGE_STYLE = """<style>
+html,body{touch-action:pan-x pan-y}
 body{font-family:system-ui,sans-serif;background:#faf7f2;color:#1d1d1d;margin:0;padding:4vh 5vw;font-size:2.6vh}
 h1{font-size:4vh} label{display:block;margin-top:3vh;font-weight:700}
 input{width:100%;font-size:2.6vh;padding:1.2vh;border-radius:1vh;border:1px solid #bbb;box-sizing:border-box}
@@ -1000,7 +1002,7 @@ def setup_page(message="", calendar=None, answer_sheet=None):
         items = calendar.upcoming() or []
         preview = "<ul>" + "".join(f"<li>{html.escape(x)}</li>" for x in items[:8]) + "</ul>" if items else ""
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Setup</title>{PAGE_STYLE}</head><body>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><title>Setup</title>{PAGE_STYLE}</head><body>
 <h1>Display setup</h1>{msg}
 <p>Paste each key once. It is saved on this tablet only. Leave a box empty to keep the key already saved.</p>
 <form method="post" action="/setup" autocomplete="off">
@@ -1041,7 +1043,7 @@ def notes_page():
                          f"<td>{v.get('peek', 0)}</td><td>{round(v['seconds'])}</td></tr>" for d, v in audio_summary().items()) \
         or "<tr><td colspan=6>Nothing sent yet.</td></tr>"
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Notes</title>{PAGE_STYLE}</head><body>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><title>Notes</title>{PAGE_STYLE}</head><body>
 <h1>Notes for the family</h1>
 <p>Every question she asked, newest first, plus anything Claude flagged for you: questions with no answer on file, things she is out of, and health concerns.</p>
 <table>{table}</table>

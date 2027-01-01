@@ -76,7 +76,7 @@ setInterval(() => {
   if (state !== "listening" || musicOn() || (current !== "home" && current !== "cal")) return;
   const now = Date.now();
   if (now < holdCalUntil || now - lastUse < PAUSE_AFTER_USE_MS) return;
-  if (now - lastSwitch >= ROTATE_MS) show(current === "home" ? "cal" : "home", true);
+  if (now - lastSwitch >= ROTATE_MS[current]) show(current === "home" ? "cal" : "home", true);
 }, 1000);
 
 setInterval(() => { if (state !== "off") watchMusic(); }, 1000);
@@ -110,7 +110,8 @@ const ready = (async () => {
     if (c.wake_confirm_threshold) MAYBE_THRESHOLD = Math.min(Number(c.wake_confirm_threshold), THRESHOLD);
     if (c.music_wake_threshold) MUSIC_MAYBE = Number(c.music_wake_threshold);
     if (c.music_stall_seconds) MUSIC_STALL_MS = Number(c.music_stall_seconds) * 1000;
-    if (c.rotate_seconds) ROTATE_MS = Number(c.rotate_seconds) * 1000;
+    if (c.home_seconds) ROTATE_MS.home = Number(c.home_seconds) * 1000;
+    if (c.calendar_seconds) ROTATE_MS.cal = Number(c.calendar_seconds) * 1000;
     if (c.fade_seconds) FADE_S = Number(c.fade_seconds);
     if (c.pause_rotation_after_use_seconds) PAUSE_AFTER_USE_MS = Number(c.pause_rotation_after_use_seconds) * 1000;
     if (c.calendar_hold_seconds) CAL_HOLD_MS = Number(c.calendar_hold_seconds) * 1000;

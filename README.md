@@ -107,6 +107,8 @@ recognized less reliably on our tablet, so we went back. Yours may differ.
 - **Blank screen:** the page checks itself every 30 seconds and goes back to the main screen if nothing is
   showing. It can't tell when Chrome says it is drawing but the screen is black. If that happens, go to the
   tablet's home screen and open the display again.
+- **Zoomed in:** the pages block pinch and double-tap zoom. Android's Magnification (Settings > Accessibility) and Chrome's
+  "Force enable zoom" can still zoom, so turn both off.
 - **Stray touches:** Android's app pinning (screen pinning) keeps a touch from leaving the display. It turns
   off when the tablet restarts.
 - **`server.log`** has the date and time of each song start and stop, screen change and blank screen fix.
@@ -201,14 +203,15 @@ Everything personal lives in `config.json`, not in the code:
 | `answer_after_seconds` | How long to wait after a question that sounds finished (default 1) |
 | `patience_seconds` | How long to wait after one that sounds unfinished (default 3). Raise it if the person needs more time |
 | `followup_seconds` | How long to listen for a follow-up after an answer, without the wake word (default 4). `0` turns it off |
-| `calendar_hold_seconds` | How long the calendar stays up when the person asks for it (default 45) |
+| `home_seconds`, `calendar_seconds` | The two screens take turns: how long the main screen shows (default 30) and the calendar (default 60) |
+| `calendar_hold_seconds` | The least time the calendar stays up when the person asks for it (default 45). It normally gets its full `calendar_seconds` |
 | `music_wake_threshold` | The soft wake level while a song plays (default 0.25). Higher, so singing along doesn't wake it |
 | `music_stall_seconds` | Stop a song that hasn't moved for this long (default 10) |
 | `calendar_past_days` | How far back it looks for "When did I last see ...?" (default 365). `0` turns it off |
 | `auto_reload` | Experimental, default `false`. `true` lets the page reload itself after an update. See "Reload without a tap" |
 | `weather_latitude`, `weather_longitude` | Optional. Turns on local weather. A town-level location is enough |
 
-Screen timing (`rotate_seconds`, `pause_rotation_after_use_seconds`) and wake word levels (`wake_threshold`,
+Screen timing (`pause_rotation_after_use_seconds`) and wake word levels (`wake_threshold`,
 `wake_confirm_threshold`) have sensible defaults in `server.py`.
 
 ## What's in this folder

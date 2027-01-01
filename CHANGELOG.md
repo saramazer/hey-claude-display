@@ -1,5 +1,15 @@
 # Changelog
 
+## January 1, 2027 (later update)
+
+### Changed
+- The main screen shows for 30 seconds and the calendar for a minute. `home_seconds` and `calendar_seconds` replace
+  `rotate_seconds`, which is no longer read.
+
+### Fixed
+- No page can be zoomed by pinching or double-tapping. Taps and scrolling work as before.
+- A sound that turned out not to be "Hey Claude" no longer cuts the calendar's turn short.
+
 ## January 1, 2027
 
 ### Added
